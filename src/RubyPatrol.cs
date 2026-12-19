@@ -28,6 +28,7 @@ public sealed class RubyPatrol(IFarmHost host)
     private readonly FarmTravel travel = new(host);
     private readonly FarmNavigationRecovery navigation = new(host);
     private readonly CombatPositioning positioning = new(host);
+    private readonly List<FarmMob> farmCandidates = [];
     public int DelaySeconds { get => _farm.DelaySeconds; set => _farm.DelaySeconds=value; }
     private FarmScope _scope;
     private FarmProfile _profile = null!;
@@ -123,7 +124,9 @@ public sealed class RubyPatrol(IFarmHost host)
             awaitingSceneReady=false;sceneReadySince=null;
         }
         var mobs=host.Mobs;
-        if(mobs.Any(m=>m.NameId==5984 && m.Hp>0)){Stop("发现巨大鳐，已停止农怪；请通知狩猎玩家");return;}
+        for (var i = 0; i < mobs.Count; i++)
+            if (mobs[i].NameId == 5984 && mobs[i].Hp > 0)
+            { Stop("发现巨大鳐，已停止农怪；请通知狩猎玩家"); return; }
         Progress.Observe(mobs);
         if(Progress.Completed){Completed=true;Stop("已勾选小怪的数量目标全部完成，农怪已停止");host.ClearTarget();return;}
         if(_defending && Progress.Done(defenseName))
@@ -135,18 +138,16 @@ public sealed class RubyPatrol(IFarmHost host)
             {
                 ReleaseMovement();
                 if(c.Mounted || c.Flying){travel.Dismount(now);State=travel.State;if(travel.Failed)Stop(State);return;}
-                var enemy=mobs.Where(m=>_profile.Names.Contains(m.NameId) && !Progress.Done(m.NameId) && m.Hp>0 &&
-                    Vector3.Distance(m.Position,c.Position)<=40).OrderBy(m=>Vector3.DistanceSquared(m.Position,c.Position)).FirstOrDefault();
+                var enemy = FindNearestDefenseMob(mobs, c.Position, requireFinite: false, out var hasDoneNearby);
                 if(enemy.Id==0)
                 {
-                    if(mobs.Any(m=>_profile.Names.Contains(m.NameId) && Progress.Done(m.NameId) && m.Hp>0 && Vector3.Distance(m.Position,c.Position)<=40))
+                    if(hasDoneNearby)
                     {State="已达标种类不再主动攻击，等待脱战后继续";if(now-_phaseAt>180000)Stop("未能脱战，请手动处理后重新开始");return;}
                     Stop("遭遇非目标怪物，请手动处理战斗后重新开始");return;
                 }
                 host.Focus(enemy.Id);defenseName=enemy.NameId;host.SetCombat(true);_defending=true;_defendAt=now;
             }
-            var engaged=mobs.Where(m=>_profile.Names.Contains(m.NameId) && !Progress.Done(m.NameId) && m.Hp>0 && FarmSession.Finite(m.Position) &&
-                Vector3.Distance(m.Position,c.Position)<=40).OrderBy(m=>Vector3.DistanceSquared(m.Position,c.Position)).FirstOrDefault();
+            var engaged = FindNearestDefenseMob(mobs, c.Position, requireFinite: true, out _);
             if(engaged.Id!=0 && !justDefending){host.Focus(engaged.Id);defenseName=engaged.NameId;}
             State="巡逻途中遭遇观梦螺，等待所选循环击杀后继续";
             if (engaged.Id == 0) positioning.Reset();
@@ -182,23 +183,28 @@ public sealed class RubyPatrol(IFarmHost host)
                 break;
             case RubyPhase.Farm:
                 if(c.Diving){Stop("洞内巡怪时意外进入水中，请检查位置");return;}
-                var candidates=mobs.Where(m=>_profile.Names.Contains(m.NameId) && !Progress.Done(m.NameId) && m.Hp>0 && FarmSession.Finite(m.Position) &&
-                    Vector3.Distance(m.Position,cave.Interior)<200 && Math.Abs(m.Position.Y-c.Position.Y)<40 &&
-                    Enumerable.Range(0,3).MinBy(i=>Vector3.DistanceSquared(m.Position,RubyCaves.All[i].ScanPoint))==CaveIndex).ToList();
-                if(_farm.Running && !c.Combat && candidates.Count==0)
+                CollectCaveCandidates(mobs, cave.Interior, c.Position.Y, CaveIndex);
+                if(_farm.Running && !c.Combat && farmCandidates.Count==0)
                 {
                     _farm.Stop("该洞穴已无未完成目标，立即前往下一洞");FinishVisit(now);return;
                 }
                 if(!_farm.Running)
                 {
-                    var points=candidates.Select(m=>m.Position).Distinct().Take(80).ToList();
-                    if(points.Count==0)
+                    if(farmCandidates.Count==0)
                     {
                         State=cave.Name+"：等待附近小怪加载或刷新";
                         if(now-_phaseAt>=2000) FinishVisit(now);
                         return;
                     }
-                    var routeProfile=_profile with{PointNames=candidates.GroupBy(m=>m.Position).ToDictionary(g=>g.Key,g=>g.First().NameId)};
+                    var points = new List<Vector3>(Math.Min(80, farmCandidates.Count));
+                    var pointNames = new Dictionary<Vector3, uint>(Math.Min(80, farmCandidates.Count));
+                    for (var i = 0; i < farmCandidates.Count && points.Count < 80; i++)
+                    {
+                        var pos = farmCandidates[i].Position;
+                        if (pointNames.TryAdd(pos, farmCandidates[i].NameId))
+                            points.Add(pos);
+                    }
+                    var routeProfile=_profile with{PointNames=pointNames};
                     if(!_farm.Start(routeProfile,points,now)){Stop(_farm.State);return;}
                 }
                 _farm.Tick(now, progressObserved: true);State=cave.Name+"："+_farm.State;
@@ -232,6 +238,53 @@ public sealed class RubyPatrol(IFarmHost host)
         }
     }
     private int NextCave() {var at=Array.IndexOf(_caves,CaveIndex);return _caves[(at+1)%_caves.Length];}
+
+    private bool ContainsProfileName(uint id)
+    {
+        var names = _profile.Names;
+        for (var i = 0; i < names.Length; i++)
+            if (names[i] == id) return true;
+        return false;
+    }
+
+    private FarmMob FindNearestDefenseMob(IReadOnlyList<FarmMob> mobs, Vector3 playerPos, bool requireFinite, out bool hasDoneNearby)
+    {
+        hasDoneNearby = false;
+        FarmMob best = default;
+        var bestDist = float.PositiveInfinity;
+        for (var i = 0; i < mobs.Count; i++)
+        {
+            var m = mobs[i];
+            if (m.Hp == 0 || !ContainsProfileName(m.NameId)) continue;
+            var distSq = Vector3.DistanceSquared(m.Position, playerPos);
+            if (distSq > 40f * 40f) continue;
+            if (Progress.Done(m.NameId)) { hasDoneNearby = true; continue; }
+            if (requireFinite && !FarmSession.Finite(m.Position)) continue;
+            if (distSq < bestDist) { bestDist = distSq; best = m; }
+        }
+        return best;
+    }
+
+    private void CollectCaveCandidates(IReadOnlyList<FarmMob> mobs, Vector3 caveInterior, float playerY, int caveIndex)
+    {
+        farmCandidates.Clear();
+        var caves = RubyCaves.All;
+        for (var i = 0; i < mobs.Count; i++)
+        {
+            var m = mobs[i];
+            if (m.Hp == 0 || !ContainsProfileName(m.NameId) || Progress.Done(m.NameId) || !FarmSession.Finite(m.Position)) continue;
+            if (Vector3.DistanceSquared(m.Position, caveInterior) >= 200f * 200f || Math.Abs(m.Position.Y - playerY) >= 40f) continue;
+            var nearestCave = 0;
+            var bestCaveDist = Vector3.DistanceSquared(m.Position, caves[0].ScanPoint);
+            for (var cIdx = 1; cIdx < 3; cIdx++)
+            {
+                var d = Vector3.DistanceSquared(m.Position, caves[cIdx].ScanPoint);
+                if (d < bestCaveDist) { bestCaveDist = d; nearestCave = cIdx; }
+            }
+            if (nearestCave == caveIndex)
+                farmCandidates.Add(m);
+        }
+    }
     private bool TransitionDestinationReady(FarmContext c)=>Phase switch
     {
         RubyPhase.Enter=>!c.Diving && Vector3.Distance(c.Position,RubyCaves.All[CaveIndex].Interior)<30,

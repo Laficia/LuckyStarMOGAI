@@ -30,6 +30,7 @@ public class Configuration : IPluginConfiguration
     public int DurabilityWarningThreshold = 10;
     public bool ShowMiniHud;
     public bool MiniHudOnlyWhenRunning = true;
+    public bool AutoStartFarmAfterTravel;
     public Dictionary<uint, uint[]> BRankSelections = [];
     public Dictionary<uint, Dictionary<uint, int>> BRankPerMarkGoals = [];
 

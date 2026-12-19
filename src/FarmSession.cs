@@ -128,7 +128,7 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
         if (c.Dead) { Stop("角色已死亡，农怪已停止"); return; }
         if (!host.NavigationReady || !host.MovementAllowed) { Stop("导航不可用或移动已暂停，农怪已停止"); return; }
         var mobs = host.Mobs;
-        if (profile.StopOnName != 0 && mobs.Any(m => m.NameId == profile.StopOnName && m.Hp > 0))
+        if (profile.StopOnName != 0 && HasLiveMob(mobs, profile.StopOnName))
         { Stop("发现巨大鳐，已停止农怪；请通知狩猎玩家"); return; }
         if (!progressObserved) Progress.Observe(mobs);
         if(Progress.Completed){Completed=true;Stop("已勾选小怪的数量目标全部完成，农怪已停止");host.ClearTarget();return;}
@@ -141,14 +141,13 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
             firstTargetDelayPending=false;
             if (_moving) ReleaseMovement();
             if(c.Mounted || c.Flying){positioning.Reset();WaitDismount(now);return;}
-            var enemy = mobs.Where(m => profile.Names.Contains(m.NameId) && !Progress.Done(m.NameId) && m.Hp > 0 && Finite(m.Position) &&
-                Vector3.Distance(m.Position,c.Position) <= 40).OrderBy(m => m.Id==_target ? -1 : Vector3.DistanceSquared(m.Position,c.Position)).FirstOrDefault();
+            var enemy = FindNearestCombatEnemy(mobs, profile.Names, c.Position, out var hasDoneNearby);
             var justEnabled=!_combatOn;
             if (!_combatOn)
             {
                 if (enemy.Id == 0)
                 {
-                    if(mobs.Any(m=>profile.Names.Contains(m.NameId) && Progress.Done(m.NameId) && m.Hp>0 && Vector3.Distance(m.Position,c.Position)<=40))
+                    if(hasDoneNearby)
                     {State="已达标种类不再主动攻击，等待脱战后寻找未完成种类";if(now-_targetSince>180000)Stop("未能脱战，请手动处理后重新开始");return;}
                     Stop("遭遇非目标怪物，请手动处理战斗后重新开始"); return;
                 }
@@ -166,11 +165,7 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
         }
         if (now < _waitUntil) { State = "等待下一轮刷新"; return; }
         var point = _points[Index];
-        var target = mobs.Where(m => profile.Names.Contains(m.NameId) && !Progress.Done(m.NameId) && m.Hp>0 && Finite(m.Position) &&
-            (profile.Ground
-                ? Vector3.Distance(m.Position,c.Position)<=120 && Math.Abs(m.Position.Y-c.Position.Y)<=18 && _points.Any(p=>Vector3.Distance(m.Position,p)<=25)
-                : Vector3.Distance(m.Position,point)<=25))
-            .OrderBy(m=>m.Id==_target ? -1 : Vector3.DistanceSquared(m.Position,c.Position)).FirstOrDefault();
+        var target = FindNearestTarget(mobs, profile, c.Position, point);
         if (target.Id == 0 || target.Id != _target) positioning.Reset();
         if(target.Id==0 && profile.PointNames?.TryGetValue(point,out var pointName)==true && Progress.Done(pointName))
         {
@@ -179,8 +174,13 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
         if (_moving)
         {
             // Stop the owned route before dismounting, using the live target position.
-            var tracked=mobs.FirstOrDefault(m=>m.Id==_target && m.Hp>0 && !Progress.Done(m.NameId));
-            if(_approachingTarget && tracked.Id==0){ReleaseMovement();onFootApproach=false;_approachingTarget=false;}
+            var trackedFound = false;
+            for (var i = 0; i < mobs.Count; i++)
+            {
+                var m = mobs[i];
+                if (m.Id == _target && m.Hp > 0 && !Progress.Done(m.NameId)) { trackedFound = true; break; }
+            }
+            if(_approachingTarget && !trackedFound){ReleaseMovement();onFootApproach=false;_approachingTarget=false;}
             var nearTarget = target.Id != 0 && !c.Flying && (c.Mounted
                 ? Vector3.Distance(c.Position, target.Position) <= DismountDistance(target)
                 : CombatPositioning.CanAttack(host.ProbeAttack(target), Vector3.Distance(c.Position, target.Position), host.AttackDistance(target)));
@@ -302,6 +302,79 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
     }
 
     private void Combat(bool on) { if (on != _combatOn) { host.SetCombat(on); _combatOn = on; } }
+
+    private static bool ContainsId(uint[] names, uint id)
+    {
+        for (var i = 0; i < names.Length; i++)
+            if (names[i] == id) return true;
+        return false;
+    }
+
+    private static bool HasLiveMob(IReadOnlyList<FarmMob> mobs, uint nameId)
+    {
+        for (var i = 0; i < mobs.Count; i++)
+            if (mobs[i].NameId == nameId && mobs[i].Hp > 0) return true;
+        return false;
+    }
+
+    private FarmMob FindNearestCombatEnemy(IReadOnlyList<FarmMob> mobs, uint[] names, Vector3 playerPos, out bool hasDoneNearby)
+    {
+        hasDoneNearby = false;
+        FarmMob best = default;
+        var bestDist = float.PositiveInfinity;
+        for (var i = 0; i < mobs.Count; i++)
+        {
+            var m = mobs[i];
+            if (m.Hp == 0 || !ContainsId(names, m.NameId)) continue;
+            var distSq = Vector3.DistanceSquared(m.Position, playerPos);
+            if (distSq > 40f * 40f) continue;
+            if (Progress.Done(m.NameId)) { hasDoneNearby = true; continue; }
+            if (!Finite(m.Position)) continue;
+            if (m.Id == _target) return m;
+            if (distSq < bestDist)
+            {
+                bestDist = distSq;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    private FarmMob FindNearestTarget(IReadOnlyList<FarmMob> mobs, FarmProfile profile, Vector3 playerPos, Vector3 point)
+    {
+        FarmMob best = default;
+        var bestDist = float.PositiveInfinity;
+        for (var i = 0; i < mobs.Count; i++)
+        {
+            var m = mobs[i];
+            if (m.Hp == 0 || !ContainsId(profile.Names, m.NameId) || Progress.Done(m.NameId) || !Finite(m.Position)) continue;
+            bool inScope;
+            if (profile.Ground)
+            {
+                if (Vector3.DistanceSquared(m.Position, playerPos) > 120f * 120f || Math.Abs(m.Position.Y - playerPos.Y) > 18f)
+                    continue;
+                inScope = false;
+                for (var j = 0; j < _points.Count; j++)
+                {
+                    if (Vector3.DistanceSquared(m.Position, _points[j]) <= 25f * 25f) { inScope = true; break; }
+                }
+            }
+            else
+            {
+                inScope = Vector3.DistanceSquared(m.Position, point) <= 25f * 25f;
+            }
+            if (!inScope) continue;
+            if (m.Id == _target) return m;
+            var distSq = Vector3.DistanceSquared(m.Position, playerPos);
+            if (distSq < bestDist)
+            {
+                bestDist = distSq;
+                best = m;
+            }
+        }
+        return best;
+    }
+
     public static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
     public static List<Vector3> Order(IEnumerable<Vector3> points, Vector3 from)
     {

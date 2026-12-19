@@ -370,10 +370,23 @@ internal static class GateAndFeatureChecks
             Assert(cfg.MaxDeathRecoveries == 3);
             Assert(cfg.DurabilityWarningThreshold == 50);
             Assert(cfg.BRankPerMarkGoals != null);
+            Assert(!cfg.AutoStartFarmAfterTravel, "AutoStartFarmAfterTravel must default to false");
 
             var cfgHigh = new Configuration { Version = 2, MaxDeathRecoveries = 99, DurabilityWarningThreshold = -10 };
             cfgHigh.Initialize(new ConfigurationStore());
             Assert(cfgHigh.MaxDeathRecoveries == 10 && cfgHigh.DurabilityWarningThreshold == 0);
+        });
+
+        Check("NavigationRouter.GetStatus reads active provider via a single GetSnapshot call", () =>
+        {
+            var navex = new FakeNavProvider(NavigationBackend.Navex) { IsLoaded = true, IsReady = true, IsBusy = true, IsPathRunning = true };
+            var vnav = new FakeNavProvider(NavigationBackend.Vnavmesh) { IsLoaded = false };
+            var router = new NavigationRouter(navex, vnav);
+
+            var status = router.GetStatus();
+            Assert(status.Active == NavigationBackend.Navex && status.Ready && status.Busy && status.PathRunning && status.MovementAllowed);
+            Assert(navex.SnapshotCalls == 1, $"expected 1 GetSnapshot call, got {navex.SnapshotCalls}");
+            Assert(navex.DirectStatePropertyCalls == 0, $"expected 0 direct state property calls on active provider, got {navex.DirectStatePropertyCalls}");
         });
 
         return count;
@@ -384,12 +397,24 @@ internal static class GateAndFeatureChecks
 
     private sealed class FakeNavProvider(NavigationBackend kind) : INavigationProvider
     {
+        private bool isReady;
+        private bool isPathRunning;
+        private bool isBusy;
+        private bool isMovementAllowed = true;
+        public int SnapshotCalls { get; private set; }
+        public int DirectStatePropertyCalls { get; private set; }
+
         public NavigationBackend Kind => kind;
         public bool IsLoaded { get; set; }
-        public bool IsReady { get; set; }
-        public bool IsPathRunning { get; set; }
-        public bool IsBusy { get; set; }
-        public bool IsMovementAllowed { get; set; } = true;
+        public bool IsReady { get { DirectStatePropertyCalls++; return isReady; } set => isReady = value; }
+        public bool IsPathRunning { get { DirectStatePropertyCalls++; return isPathRunning; } set => isPathRunning = value; }
+        public bool IsBusy { get { DirectStatePropertyCalls++; return isBusy; } set => isBusy = value; }
+        public bool IsMovementAllowed { get { DirectStatePropertyCalls++; return isMovementAllowed; } set => isMovementAllowed = value; }
+        public NavigationPlanSnapshot GetSnapshot()
+        {
+            SnapshotCalls++;
+            return new(isReady, isBusy, isPathRunning, isMovementAllowed);
+        }
         public float? BuildProgress { get; set; }
         public string? LastTerminationReason { get; set; }
         public bool? LosResult { get; set; }

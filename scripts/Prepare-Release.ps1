@@ -1,6 +1,6 @@
 param(
-    [string]$Version = '0.0.0.20',
-    [string]$Changelog = ''
+    [string]$Version = '0.0.0.21',
+    [string]$Changelog = '降低界面与热路径开销，进闸页默认刷新全四大区并新增落地自动开农开关（默认关）'
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)

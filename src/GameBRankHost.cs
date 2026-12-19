@@ -11,10 +11,24 @@ internal sealed partial class GameFarmHost
 {
     public void CollectHuntSightings(ReadOnlySpan<BRankMark> marks, List<BRankSighting> results)
     {
+        var checkSRank = bRankSRankCheckEnabled;
+        var sFilter = bRankSRankFilter;
+        var alerted = bRankAlertedSRanks;
+        var foundS = detectedSRankObjectId != 0;
+
         foreach (var obj in Svc.Objects)
         {
             if (obj is not IBattleChara b || b.ObjectKind != ObjectKind.BattleNpc || b.EntityId == 0xE0000000) continue;
             var nameId = b.NameId;
+            if (nameId == 0) continue;
+
+            if (checkSRank && !foundS && b.CurrentHp > 0 && sFilter!.TryGetValue(nameId, out var sName) && alerted!.Add(b.GameObjectId))
+            {
+                detectedSRankObjectId = b.GameObjectId;
+                detectedSRankName = sName;
+                foundS = true;
+            }
+
             foreach (var mark in marks)
             {
                 if (nameId != mark.NameId || b.BaseId != mark.BaseId || b.MaxHp == 0) continue;

@@ -216,9 +216,9 @@ public unsafe class LegacyFarmController : IDisposable
         }
 
         // Keep the original horizontal search radius. The last segment can be a vertical descent.
-        var xzDist = Math.Sqrt(
-            Math.Pow(target.X - playerPosition.X, 2) +
-            Math.Pow(target.Z - playerPosition.Z, 2));
+        var dx = target.X - playerPosition.X;
+        var dz = target.Z - playerPosition.Z;
+        var xzDist = Math.Sqrt(dx * dx + dz * dz);
         PosDistance = xzDist;
 
         if (ReadyToTheNextPos) return;

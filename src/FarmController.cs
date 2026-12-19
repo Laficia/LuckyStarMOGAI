@@ -25,6 +25,10 @@ public sealed unsafe class FarmController : IDisposable
     private readonly GameCrossWorldTravelGateway travelGateway;
     private readonly CrossWorldTravelSession travel;
     private long nextTravelTick;
+    private int pendingAutoStartFarmIndex = -1;
+    private string pendingAutoStartWorld = "";
+    private long pendingAutoStartDeadline;
+    private bool currentTravelAutoStart;
     private sealed record RecoveryPlan(FarmProfile Profile, Vector3[] Points, FarmScope Scope, int FarmIndex);
     private sealed record BRankRecoveryPlan(BRankMap Map, Dictionary<uint, int> Goals, Dictionary<uint, int> Kills, FarmScope Scope);
     private RecoveryPlan? recoveryPlan;
@@ -53,9 +57,11 @@ public sealed unsafe class FarmController : IDisposable
     private TimeSpan? lastSessionDuration;
     private static readonly Dictionary<uint,int> NoLegacyDeaths = [];
     public bool IsRunning => recovery != null || Session.Running || Ruby.Running || Legacy.IsRunning || BRank.Running;
-    public bool IsTraveling => travel.IsActive;
+    public bool IsTraveling => travel.IsActive || pendingAutoStartFarmIndex >= 0;
     public TravelRequest? ActiveTravel => travel.CurrentRequest;
-    public string TravelState => travel.State;
+    public string TravelState => pendingAutoStartFarmIndex >= 0
+        ? $"已落地，等待导航就绪后自动开始：{FarmProfiles.Titles[pendingAutoStartFarmIndex]}"
+        : travel.State;
     public bool HasCrossWorldSupport => travelGateway.HasLifestream || travelGateway.HasDailyRoutinesWorldTravel;
     public bool HasCrossDcSupport => travelGateway.HasLifestream;
     public TimeSpan? Elapsed => IsRunning && sessionStartedAt is { } start
@@ -76,7 +82,7 @@ public sealed unsafe class FarmController : IDisposable
     {
         get
         {
-            if (travel.IsActive) return travel.State;
+            if (IsTraveling) return TravelState;
             var state = recovery?.State ?? (ShowingBRank ? BRank.State : !legacyMode ? Ruby.State :
                 legacyStatus.Length > 0 ? legacyStatus : Legacy.State);
             return CleanupFailed ? $"{state}；{cleanupError}" : state;
@@ -109,9 +115,9 @@ public sealed unsafe class FarmController : IDisposable
             message = "无效的农怪项目";
             return false;
         }
-        if (IsRunning)
+        if (IsRunning || IsTraveling)
         {
-            message = "请先停止当前运行中的任务再传送";
+            message = "请先停止当前运行中或前往中的任务再传送";
             return false;
         }
         var c = host.Context;
@@ -134,7 +140,7 @@ public sealed unsafe class FarmController : IDisposable
         return true;
     }
 
-    public bool StartCrossWorldTravel(int farmIndex, string targetWorld, out string message)
+    public bool StartCrossWorldTravel(int farmIndex, string targetWorld, out string message, bool autoStartFarm = false)
     {
         if (farmIndex < 0 || farmIndex >= FarmGateSpecs.All.Length)
         {
@@ -148,8 +154,15 @@ public sealed unsafe class FarmController : IDisposable
             Svc.Toasts.ShowError(message);
             return false;
         }
-        if (travel.IsActive)
-            travel.Cancel("切换至新的前往目标");
+        if (autoStartFarm && farmIndex != 6 && !Plugin.Configuration.Selections[farmIndex].Contains(true))
+        {
+            message = "已开启「落地后自动开始」，请先在「农怪」页至少勾选一种触发小怪";
+            Svc.Chat.PrintError("[LuckyStarMOGAI] " + message);
+            Svc.Toasts.ShowError(message);
+            return false;
+        }
+        if (travel.IsActive || pendingAutoStartFarmIndex >= 0)
+            CancelTravel("切换至新的前往目标");
 
         var spec = FarmGateSpecs.All[farmIndex];
         var obs = CaptureTravelObservation();
@@ -157,8 +170,13 @@ public sealed unsafe class FarmController : IDisposable
         var isCrossDc = travelGateway.IsDifferentGameDataCenter(targetWorld);
         var req = new TravelRequest(farmIndex, targetWorld, targetDc, spec.TerritoryId, spec.TerritoryName, spec.ChineseName, isCrossDc);
 
+        currentTravelAutoStart = autoStartFarm;
         var ok = travel.Start(req, obs, Environment.TickCount64, out message);
         nextTravelTick = 0;
+        if (ok && travel.Stage == TravelStage.Arrived && autoStartFarm)
+            ArmAutoStartAfterTravel(farmIndex, targetWorld, Environment.TickCount64);
+        else if (!ok)
+            currentTravelAutoStart = false;
         if (ok)
         {
             Svc.Chat.Print("[LuckyStarMOGAI] " + message);
@@ -174,9 +192,76 @@ public sealed unsafe class FarmController : IDisposable
 
     public void CancelTravel(string reason = "已取消自动前往")
     {
-        if (!travel.IsActive) return;
-        travel.Cancel(reason);
-        Svc.Chat.Print("[LuckyStarMOGAI] " + reason);
+        var hadAny = travel.IsActive || pendingAutoStartFarmIndex >= 0;
+        currentTravelAutoStart = false;
+        pendingAutoStartFarmIndex = -1;
+        pendingAutoStartWorld = "";
+        pendingAutoStartDeadline = 0;
+        if (travel.IsActive)
+            travel.Cancel(reason);
+        if (hadAny)
+            Svc.Chat.Print("[LuckyStarMOGAI] " + reason);
+    }
+
+    private void ArmAutoStartAfterTravel(int farmIndex, string targetWorld, long now)
+    {
+        currentTravelAutoStart = false;
+        pendingAutoStartFarmIndex = farmIndex;
+        pendingAutoStartWorld = targetWorld;
+        pendingAutoStartDeadline = now + 30_000;
+        nextTravelTick = now + 200;
+    }
+
+    private void TickPendingAutoStart(long now)
+    {
+        var farmIndex = pendingAutoStartFarmIndex;
+        var expectedWorld = pendingAutoStartWorld;
+        if (farmIndex < 0) return;
+
+        if (now >= pendingAutoStartDeadline)
+        {
+            CancelTravel("落地后等待角色或寻路网格就绪超时，未自动开始农怪");
+            Svc.Toasts.ShowError("落地后等待网格就绪超时，请手动点击开始");
+            return;
+        }
+
+        host.BeginTick();
+        var c = host.Context;
+        if (!c.LoggedIn || c.Dead)
+        {
+            CancelTravel("角色登出或死亡，已取消自动开始农怪");
+            return;
+        }
+        if (!c.Ready || c.Loading || c.Busy || c.Casting || c.Combat) return;
+
+        var currentWorld = Svc.Objects.LocalPlayer?.CurrentWorld.ValueNullable?.Name.ToString() ?? "";
+        var expectedTerritory = FarmProfiles.Territories[farmIndex];
+        if (!string.Equals(currentWorld, expectedWorld, StringComparison.Ordinal) || c.Scope.Territory != expectedTerritory)
+        {
+            CancelTravel("当前服务器或地图已变化，已取消自动开始农怪");
+            return;
+        }
+
+        if (!host.NavigationReady || !host.MovementAllowed) return;
+
+        pendingAutoStartFarmIndex = -1;
+        pendingAutoStartWorld = "";
+        pendingAutoStartDeadline = 0;
+
+        var config = Plugin.Configuration;
+        config.SelectedFarm = farmIndex;
+        if (farmIndex == 6) config.Selections[6][0] = true;
+        config.Save();
+
+        var profile = FarmProfiles.Profile(farmIndex, config.Selections[farmIndex]);
+        var points = farmIndex == 0 ? [] : FarmProfiles.Preset(farmIndex, config.Selections[farmIndex]);
+        if (Start(profile, points))
+            Notify($"落地已自动开始农怪（{NavigationEngineName}）：{profile.Name}", sound: false);
+        else
+        {
+            Svc.Chat.PrintError("[LuckyStarMOGAI] 落地后未能自动开始农怪：" + State);
+            Svc.Toasts.ShowError("落地后未能自动开始：" + State);
+        }
     }
 
     private TravelObservation CaptureTravelObservation()
@@ -235,7 +320,7 @@ public sealed unsafe class FarmController : IDisposable
     }
     public void Stop(string reason = "已停止")
     {
-        if (travel.IsActive) travel.Cancel("已停止自动前往");
+        if (IsTraveling) CancelTravel("已停止自动前往");
         if (ShowingBRank)
         {
             recovery = null;
@@ -276,7 +361,7 @@ public sealed unsafe class FarmController : IDisposable
     }
     public bool Start(FarmProfile profile, IEnumerable<Vector3> points,FarmCheckpoint? checkpoint=null)
     {
-        if(IsRunning || travel.IsActive) return false;
+        if(IsRunning || IsTraveling) return false;
         var context=host.Context;
         var plan=new RecoveryPlan(profile,points.ToArray(),context.Scope,Plugin.Configuration.SelectedFarm);
         return StartFarm(plan,checkpoint,false);
@@ -369,7 +454,7 @@ public sealed unsafe class FarmController : IDisposable
     }
     internal bool StartBRank(BRankMap map, IReadOnlyDictionary<uint, int> markGoals, IReadOnlyDictionary<uint, int>? restoredKills = null, bool resuming = false)
     {
-        if (IsRunning || travel.IsActive) return false;
+        if (IsRunning || IsTraveling) return false;
         ShowingBRank = true;
         ActiveProfile = null;
         cleanupError = "";
@@ -450,13 +535,14 @@ public sealed unsafe class FarmController : IDisposable
                 BeginBRankRecovery(plan);
                 return;
             }
-            if (CheckBRankTerritorySRank(context, now)) return;
+            var checkSRank = PrepareBRankSRankScan(context, now);
             CheckDurability(now, force: false);
             if (context.Ready && !context.Busy && host.Rotation.CheckWhileReady() is { } error)
                 StopBRank(error);
             else
             {
                 BRank.Tick(now);
+                if (checkSRank && HandleDetectedBRankSRank()) return;
                 var killsNow = BRank.Kills.Values.Sum();
                 if (killsNow > lastTrackedTotalKills) { lastTrackedTotalKills = killsNow; consecutiveDeaths = 0; }
                 if (!BRank.Running) { bRankRecoveryPlan = null; EndRotation(); RecordSessionEnd(); host.UnlockNavigation(); }
@@ -469,30 +555,38 @@ public sealed unsafe class FarmController : IDisposable
         }
         if (!BRank.Running && recovery == null) Notify(State, sound: true);
     }
-    private bool CheckBRankTerritorySRank(FarmContext context, long now)
+    private bool PrepareBRankSRankScan(FarmContext context, long now)
     {
-        if (!Plugin.Configuration.AlertSRankDuringBRank && !Plugin.Configuration.StopBRankOnSRank) return false;
-        if (!context.Ready || context.Loading || context.Scope.Territory == 0 || now < nextBRankSRankCheck) return false;
+        if (!Plugin.Configuration.AlertSRankDuringBRank && !Plugin.Configuration.StopBRankOnSRank)
+        {
+            host.ArmBRankSRankScan(null, null);
+            return false;
+        }
+        if (!context.Ready || context.Loading || context.Scope.Territory == 0 || now < nextBRankSRankCheck)
+        {
+            host.ArmBRankSRankScan(null, null);
+            return false;
+        }
         nextBRankSRankCheck = now + 200;
         if (cachedSRankTerritory != context.Scope.Territory)
         {
             cachedSRankTerritory = context.Scope.Territory;
             cachedTerritorySRanks = LoadTerritorySRanks(context.Scope.Territory);
         }
-        if (cachedTerritorySRanks.Count == 0) return false;
-        foreach (var mob in host.Mobs)
+        host.ArmBRankSRankScan(cachedTerritorySRanks, alertedBRankSRanks);
+        return cachedTerritorySRanks.Count > 0;
+    }
+
+    private bool HandleDetectedBRankSRank()
+    {
+        if (!host.TryTakeDetectedBRankSRank(out _, out var sName)) return false;
+        if (Plugin.Configuration.StopBRankOnSRank)
         {
-            if (mob.Hp == 0 || !cachedTerritorySRanks.TryGetValue(mob.NameId, out var sName)) continue;
-            if (!alertedBRankSRanks.Add(mob.Id)) continue;
-            if (Plugin.Configuration.StopBRankOnSRank)
-            {
-                Stop($"B 级狩猎中发现本图 S 怪：{sName}，已自动停止");
-                Notify(State, sound: true);
-                return true;
-            }
-            Notify($"B 级狩猎途中发现本图活着的 S 怪：{sName}！", sound: true);
-            break;
+            Stop($"B 级狩猎中发现本图 S 怪：{sName}，已自动停止");
+            Notify(State, sound: true);
+            return true;
         }
+        Notify($"B 级狩猎途中发现本图活着的 S 怪：{sName}！", sound: true);
         return false;
     }
     private static Dictionary<uint, string> LoadTerritorySRanks(uint territoryId)
@@ -552,12 +646,22 @@ public sealed unsafe class FarmController : IDisposable
             if (now >= nextTravelTick)
             {
                 nextTravelTick = now + 200;
+                host.BeginTick();
                 try
                 {
+                    var req = travel.CurrentRequest;
                     var stage = travel.Tick(CaptureTravelObservation(), now);
-                    if (stage == TravelStage.Arrived) Notify(travel.State, sound: true);
+                    if (stage == TravelStage.Arrived)
+                    {
+                        Notify(travel.State, sound: true);
+                        if (currentTravelAutoStart && req is { } completed)
+                            ArmAutoStartAfterTravel(completed.FarmIndex, completed.TargetWorld, now);
+                        else
+                            currentTravelAutoStart = false;
+                    }
                     else if (stage == TravelStage.Failed)
                     {
+                        currentTravelAutoStart = false;
                         Svc.Chat.PrintError("[LuckyStarMOGAI] " + travel.State);
                         Svc.Toasts.ShowError(travel.State);
                     }
@@ -565,8 +669,18 @@ public sealed unsafe class FarmController : IDisposable
                 catch (Exception ex)
                 {
                     Svc.Log.Error(ex, "LuckyStarMOGAI cross-world travel tick failed");
-                    travel.Cancel("自动前往异常已停止：" + ex.Message);
+                    CancelTravel("自动前往异常已停止：" + ex.Message);
                 }
+            }
+            return;
+        }
+        if (pendingAutoStartFarmIndex >= 0)
+        {
+            var now = Environment.TickCount64;
+            if (now >= nextTravelTick)
+            {
+                nextTravelTick = now + 200;
+                TickPendingAutoStart(now);
             }
             return;
         }
@@ -583,7 +697,7 @@ public sealed unsafe class FarmController : IDisposable
         {
             var context=host.Context;
             observedContext=context;
-            if(sSpawn.Check(context,()=>host.Mobs,recovery!=null) is { } spawned)
+            if(sSpawn.Check(context,host.MobsGetter,recovery!=null) is { } spawned)
             {Stop(spawned);Notify(spawned, sound: true);return;}
         }
         catch(Exception ex){Svc.Log.Warning(ex,"LuckyStarMOGAI S-spawn observation skipped");}
@@ -860,110 +974,6 @@ public sealed unsafe class FarmController : IDisposable
     }
 }
 
-internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
-{
-    // All consumers finish on the framework thread before the next update.
-    private readonly List<FarmMob> tickMobs = [];
-    private bool mobsLoaded;
-    public void BeginTick() => mobsLoaded = false;
-    private readonly GameRotationApi rotationApi = new();
-    private readonly NavigationRouter navigation = new(new NavexNavigationProvider(), new VnavmeshNavigationProvider());
-    public CombatRotationSession Rotation { get; }
-    public GameFarmHost()=>Rotation=new(rotationApi);
-    public void Dispose(){try{Rotation.Dispose();}finally{StopOwnedAttack();rotationApi.Dispose();navigation.Unlock();}}
-    public NavigationStatus GetNavigationStatus() => navigation.GetStatus();
-    public NavigationBackend LockNavigation() => navigation.Lock();
-    public void UnlockNavigation() => navigation.Unlock();
-    public string NavigationEngineName => navigation.EngineName;
-    public bool PreferHostFlight => navigation.PreferHostFlight;
-    public string? LastNavigationTermination => navigation.LastTerminationReason;
-    public bool? HasGroundLineOfSight(Vector3 from, Vector3 to) => navigation.HasGroundLineOfSight(from, to);
-    public bool ManagesCombatMovement => (Rotation.Begun ? Rotation.Provider : Plugin.Configuration.Rotation) != RotationProvider.AE;
-    public float EngageDistance => !ManagesCombatMovement || Svc.Objects.LocalPlayer?.ClassJob.Value.Role is 3 or 4 ? 25 : 3;
-    public FarmContext Context
-    {
-        get
-        {
-            var p = Svc.Objects.LocalPlayer;
-            var loading = Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51] ||
-                Svc.GameGui.GetAddonByName("NowLoading",1).IsVisible || Svc.GameGui.GetAddonByName("FadeMiddle",1).IsVisible || Svc.GameGui.GetAddonByName("FadeBack",1).IsVisible;
-            var ready = Svc.ClientState.IsLoggedIn && p != null && !loading;
-            return new(ready, new(p?.CurrentWorld.RowId ?? 0, Svc.ClientState.TerritoryType, UIState.Instance()->PublicInstance.InstanceId),
-                p?.Position ?? Vector3.Zero, p?.CurrentHp == 0,
-                Svc.Condition[ConditionFlag.OccupiedInCutSceneEvent] || Svc.Condition[ConditionFlag.WatchingCutscene78],
-                Svc.Condition[ConditionFlag.InCombat], Svc.Condition[ConditionFlag.Mounted], Svc.Condition[ConditionFlag.InFlight],
-                Svc.Condition[ConditionFlag.Diving], loading, Svc.ClientState.IsLoggedIn, p?.IsCasting ?? false);
-        }
-    }
-    public IReadOnlyList<FarmMob> Mobs
-    {
-        get
-        {
-            if (mobsLoaded) return tickMobs;
-            tickMobs.Clear();
-            foreach (var obj in Svc.Objects)
-            {
-                if (obj is not IBattleChara b || b.ObjectKind != ObjectKind.BattleNpc || b.EntityId == 0xE0000000) continue;
-                var nameId = b.NameId;
-                if (nameId != 0)
-                    tickMobs.Add(new(b.GameObjectId, nameId, b.Position, b.CurrentHp, b.MaxHp, b.HitboxRadius));
-            }
-            mobsLoaded = true;
-            return tickMobs;
-        }
-    }
-    public bool NavigationReady => navigation.NavigationReady;
-    public bool PathRunning => navigation.PathRunning;
-    public bool NavigationBusy => navigation.NavigationBusy;
-    public Vector3? NavigationPoint(Vector3 candidate, bool fly) => navigation.NavigationPoint(candidate, fly);
-    public void ReportNavigation(string message)
-    {
-        var c = Context;
-        Svc.Log.Information($"[LuckyStar/{navigation.EngineName}] {message}，位置 {c.Position}，{c.Scope}，骑乘 {c.Mounted}，飞行 {c.Flying}，潜水 {c.Diving}");
-    }
-    public bool MovementAllowed => navigation.MovementAllowed;
-    public bool Move(Vector3 p, bool fly) => navigation.Move(p, fly);
-    public Vector3? GroundPoint(Vector3 position) => navigation.GroundPoint(position);
-    public bool MoveDirect(Vector3 p, bool fly) => navigation.MoveDirect(p, fly);
-    public void StopMovement() => navigation.StopMovement();
-    public void SetCombat(bool on)
-    {
-        try{Rotation.SetCombat(on);}finally{if(!on)StopOwnedAttack();}
-    }
-    public void Focus(ulong id)
-    {
-        var current = Svc.Targets.Target;
-        var b = current?.GameObjectId == id ? current : Svc.Objects.SearchById(id);
-        if (b == null) return;
-        focusedTarget = id;
-        if (current?.GameObjectId != id) Svc.Targets.Target = b;
-        if(b is IBattleChara battle && battle.CurrentHp>0 && Rotation.Provider!=RotationProvider.AE &&
-            !Svc.Condition[ConditionFlag.InCombat] && !UIState.Instance()->WeaponState.AutoAttackState.IsAutoAttacking &&
-            Svc.Objects.LocalPlayer is { } player && Vector3.Distance(player.Position,b.Position)<=3 && Environment.TickCount64>=nextAttack)
-        {
-            nextAttack=Environment.TickCount64+2000;
-            if(ActionManager.Instance()->UseAction(ActionType.GeneralAction,1)) ownsAutoAttack=true;
-        }
-    }
-    private ulong focusedTarget;
-    public void ClearTarget()
-    {
-        if(focusedTarget!=0 && Svc.Targets.Target?.GameObjectId==focusedTarget)Svc.Targets.Target=null;
-        focusedTarget=0;
-    }
-    private long nextAttack;
-    private bool ownsAutoAttack;
-    public void StopOwnedAttack()
-    {
-        if(!ownsAutoAttack)return;
-        ownsAutoAttack=false;
-        if(Svc.Objects.LocalPlayer!=null && UIState.Instance()->WeaponState.AutoAttackState.IsAutoAttacking)
-            ActionManager.Instance()->UseAction(ActionType.GeneralAction,1);
-    }
-    public void Mount() => ActionManager.Instance()->UseAction(ActionType.GeneralAction, 9);
-    public void TakeOff() => ActionManager.Instance()->UseAction(ActionType.GeneralAction, 2);
-    public void Dismount() => ActionManager.Instance()->UseAction(ActionType.GeneralAction, 23);
-}
 
 
 

@@ -12,6 +12,7 @@ namespace LuckyStar;
 internal sealed unsafe partial class GameFarmHost
 {
     private bool attackProbeErrorLogged;
+    private readonly Lumina.Excel.ExcelSheet<ActionRow> actionSheet = Svc.Data.GetExcelSheet<ActionRow>();
 
     // Probe a repeatable single-target attack without changing the target or requesting an action.
     public AttackReach ProbeAttack(FarmMob mob)
@@ -34,7 +35,7 @@ internal sealed unsafe partial class GameFarmHost
             var basic = BasicAttack(job.RowId, player.Level, manager);
             if (basic == 0) return AttackReach.Unknown;
             var actionId = manager->GetAdjustedActionId(basic);
-            if (actionId == 0 || Svc.Data.GetExcelSheet<ActionRow>().GetRowOrDefault(actionId) is not { } action ||
+            if (actionId == 0 || actionSheet.GetRowOrDefault(actionId) is not { } action ||
                 action.IsPvP || !action.IsPlayerAction || !action.CanTargetHostile || !action.RequiresLineOfSight ||
                 action.TargetArea || action.CastType != 1 || action.ClassJobLevel > player.Level)
                 return AttackReach.Unknown;

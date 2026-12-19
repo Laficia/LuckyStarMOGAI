@@ -37,9 +37,10 @@ public sealed class FarmGateClient : IDisposable
     private readonly object sync = new();
 
     private FarmGateCacheData? cache;
+    private int cacheVersion;
     private string? cachedBearCsrf;
     private bool isRefreshing;
-    private string statusMessage = "尚未刷新，请点击右上角「刷新」拉取进闸数据（优先熊站单次请求，每 5 分钟最多 1 次）";
+    private string statusMessage = "尚未刷新，请点击右上角「刷新」拉取全四大区 28 服进闸数据（优先熊站，每 5 分钟最多 1 次）";
     private bool lastError;
 
     public FarmGateClient(string configDirectory)
@@ -55,7 +56,7 @@ public sealed class FarmGateClient : IDisposable
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
-        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? "0.0.0.19";
+        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? "0.0.0.21";
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"LuckyStarMOGAI/{version}");
         http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         LoadDiskCache();
@@ -72,6 +73,11 @@ public sealed class FarmGateClient : IDisposable
     public FarmGateCacheData? Snapshot
     {
         get { lock (sync) return cache; }
+    }
+
+    public int CacheVersion
+    {
+        get { lock (sync) return Volatile.Read(ref cacheVersion); }
     }
 
     public bool IsRefreshing
@@ -142,21 +148,23 @@ public sealed class FarmGateClient : IDisposable
             // 1) Primary: Public BearToolkit single batch POST for the requested DC or All-DCs.
             if (targetWorlds.Length > 0)
             {
-                var (bearJson, err, bearRetry) = await FetchBearWorldsAsync(targetWorlds, ct).ConfigureAwait(false);
-                if (bearJson != null)
+                var (bearDoc, err, bearRetry) = await FetchBearWorldsJsonAsync(targetWorlds, ct).ConfigureAwait(false);
+                if (bearDoc != null)
                 {
-                    var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    using var doc = JsonDocument.Parse(bearJson);
-                    FarmGateCacheData? existing;
-                    lock (sync) existing = cache;
-                    var parsed = FarmGateParser.ParseBear(doc.RootElement, targetWorlds, now, existing);
-                    var matchedWorlds = targetWorlds.Count(w => parsed.Mobs.Values.Any(byW => byW.ContainsKey(w)));
-                    if (matchedWorlds > 0)
+                    using (bearDoc)
                     {
-                        CommitSuccess(parsed, now, $"熊站直连已同步「{scopeLabel}」（命中 {matchedWorlds}/{targetWorlds.Length} 服 · 仅保留 7 只农怪 S 怪）");
-                        return;
+                        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        FarmGateCacheData? existing;
+                        lock (sync) existing = cache;
+                        var parsed = FarmGateParser.ParseBear(bearDoc.RootElement, targetWorlds, now, existing);
+                        var matchedWorlds = targetWorlds.Count(w => parsed.Mobs.Values.Any(byW => byW.ContainsKey(w)));
+                        if (matchedWorlds > 0)
+                        {
+                            CommitSuccess(parsed, now, $"熊站直连已同步「{scopeLabel}」（命中 {matchedWorlds}/{targetWorlds.Length} 服 · 仅保留 7 只农怪 S 怪）");
+                            return;
+                        }
+                        bearError = "熊站响应中未包含目标服务器记录";
                     }
-                    bearError = "熊站响应中未包含目标服务器记录";
                 }
                 else
                 {
@@ -173,18 +181,20 @@ public sealed class FarmGateClient : IDisposable
             if (retryAfter == null)
             {
                 SetStatus($"熊站暂不可用（{bearError}），自动切换备用雀巢公开源...");
-                var (nestJson, nestErr, nestRetry) = await FetchNestAsync(ct).ConfigureAwait(false);
-                if (nestJson != null)
+                var (nestDoc, nestErr, nestRetry) = await FetchNestJsonAsync(ct).ConfigureAwait(false);
+                if (nestDoc != null)
                 {
-                    var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    using var doc = JsonDocument.Parse(nestJson);
-                    var parsed = FarmGateParser.ParseNest(doc.RootElement, now);
-                    if (parsed.Mobs.Count > 0)
+                    using (nestDoc)
                     {
-                        CommitSuccess(parsed, now, $"熊站暂不可用，已通过备用雀巢同步全四大区（覆盖 {parsed.Worlds.Count} 服 · 仅保留 7 只农怪 S 怪）");
-                        return;
+                        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        var parsed = FarmGateParser.ParseNest(nestDoc.RootElement, now);
+                        if (parsed.Mobs.Count > 0)
+                        {
+                            CommitSuccess(parsed, now, $"熊站暂不可用，已通过备用雀巢同步全四大区（覆盖 {parsed.Worlds.Count} 服 · 仅保留 7 只农怪 S 怪）");
+                            return;
+                        }
+                        nestErr = "雀巢响应中未包含目标 S 怪记录";
                     }
-                    nestErr = "雀巢响应中未包含目标 S 怪记录";
                 }
                 retryAfter ??= nestRetry;
                 CommitFailure($"熊站（{bearError}）与备用雀巢（{nestErr}）均暂不可用，已保留本地缓存；5 分钟后可重试", retryAfter);
@@ -204,7 +214,7 @@ public sealed class FarmGateClient : IDisposable
         }
     }
 
-    private async Task<(string? Body, string? Error, long? RetryAfter)> FetchBearWorldsAsync(string[] worlds, CancellationToken ct)
+    private async Task<(JsonDocument? Doc, string? Error, long? RetryAfter)> FetchBearWorldsJsonAsync(string[] worlds, CancellationToken ct)
     {
         try
         {
@@ -242,8 +252,8 @@ public sealed class FarmGateClient : IDisposable
                 if (!apiResp.IsSuccessStatusCode)
                     return (null, $"接口 HTTP {(int)apiResp.StatusCode}", apiRetry);
 
-                var body = await ReadBoundedStringAsync(apiResp, ct).ConfigureAwait(false);
-                return (body, null, null);
+                var doc = await ReadBoundedJsonAsync(apiResp, ct).ConfigureAwait(false);
+                return (doc, null, null);
             }
             return (null, "CSRF 会话验证失败", null);
         }
@@ -265,14 +275,15 @@ public sealed class FarmGateClient : IDisposable
         if (!homeResp.IsSuccessStatusCode)
             return (null, $"首页 HTTP {(int)homeResp.StatusCode}", homeRetry);
 
-        var html = await ReadBoundedStringAsync(homeResp, ct).ConfigureAwait(false);
+        using var ms = await ReadBoundedStreamAsync(homeResp, ct).ConfigureAwait(false);
+        var html = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
         var csrf = FarmGateParser.ExtractBearCsrfToken(html);
         if (string.IsNullOrEmpty(csrf))
             return (null, "未提取到 CSRF 令牌", null);
         return (csrf, null, null);
     }
 
-    private async Task<(string? Body, string? Error, long? RetryAfter)> FetchNestAsync(CancellationToken ct)
+    private async Task<(JsonDocument? Doc, string? Error, long? RetryAfter)> FetchNestJsonAsync(CancellationToken ct)
     {
         try
         {
@@ -281,8 +292,8 @@ public sealed class FarmGateClient : IDisposable
             var retry = ParseRetryAfter(resp);
             if (!resp.IsSuccessStatusCode)
                 return (null, $"HTTP {(int)resp.StatusCode}", retry);
-            var body = await ReadBoundedStringAsync(resp, ct).ConfigureAwait(false);
-            return (body, null, null);
+            var doc = await ReadBoundedJsonAsync(resp, ct).ConfigureAwait(false);
+            return (doc, null, null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -294,22 +305,38 @@ public sealed class FarmGateClient : IDisposable
         }
     }
 
-    private static async Task<string> ReadBoundedStringAsync(HttpResponseMessage resp, CancellationToken ct)
+    private static async Task<JsonDocument> ReadBoundedJsonAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        using var ms = await ReadBoundedStreamAsync(resp, ct).ConfigureAwait(false);
+        return JsonDocument.Parse(new ReadOnlyMemory<byte>(ms.GetBuffer(), 0, (int)ms.Length));
+    }
+
+    private static async Task<MemoryStream> ReadBoundedStreamAsync(HttpResponseMessage resp, CancellationToken ct)
     {
         if (resp.Content.Headers.ContentLength is > MaxResponseBytes)
             throw new InvalidOperationException("响应体超过安全大小限制");
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var ms = new MemoryStream();
+        var ms = new MemoryStream(resp.Content.Headers.ContentLength is > 0 and <= MaxResponseBytes
+            ? (int)resp.Content.Headers.ContentLength
+            : 16384);
         var buffer = new byte[16384];
-        int read;
-        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        try
         {
-            if (ms.Length + read > MaxResponseBytes)
-                throw new InvalidOperationException("响应体超过安全大小限制");
-            ms.Write(buffer, 0, read);
+            int read;
+            while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + read > MaxResponseBytes)
+                    throw new InvalidOperationException("响应体超过安全大小限制");
+                ms.Write(buffer, 0, read);
+            }
+            return ms;
         }
-        return Encoding.UTF8.GetString(ms.ToArray());
+        catch
+        {
+            ms.Dispose();
+            throw;
+        }
     }
 
     private static long? ParseRetryAfter(HttpResponseMessage resp)
@@ -331,6 +358,7 @@ public sealed class FarmGateClient : IDisposable
         lock (sync)
         {
             cache = parsed;
+            cacheVersion++;
             isRefreshing = false;
             lastError = false;
             statusMessage = msg;
@@ -362,6 +390,7 @@ public sealed class FarmGateClient : IDisposable
             lock (sync)
             {
                 cache = loaded;
+                cacheVersion++;
                 policy.SeedFromCache(loaded.FetchedAtUnix);
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 statusMessage = $"已载入本地缓存（{loaded.Source} · {FarmGateEvaluator.FormatAge(loaded.FetchedAtUnix, now)}更新，未发起网络请求）";

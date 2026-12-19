@@ -3,6 +3,7 @@ using Dalamud.Plugin.Ipc;
 using ECommons.DalamudServices;
 using Lumina.Excel.Sheets;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace LuckyStar;
@@ -25,6 +26,7 @@ internal sealed class GameCrossWorldTravelGateway : ICrossWorldTravelGateway
     private readonly ICallGateSubscriber<string, bool> lsCanVisitCrossDc;
     private readonly ICallGateSubscriber<bool> lsIsBusy;
     private readonly ICallGateSubscriber<object> lsAbort;
+    private Dictionary<string, List<(uint WorldId, uint DcId)>>? worldLookup;
 
     public GameCrossWorldTravelGateway(GameDeathRecovery teleporter)
     {
@@ -46,12 +48,11 @@ internal sealed class GameCrossWorldTravelGateway : ICrossWorldTravelGateway
     {
         get
         {
-            try
+            if (drModuleEnabled.HasFunction)
             {
-                if (drModuleEnabled.HasFunction)
-                    return drModuleEnabled.InvokeFunc("FastWorldTravel") == true;
+                try { return drModuleEnabled.InvokeFunc("FastWorldTravel") == true; }
+                catch { /* IPC call failed transiently; fall back to command presence check */ }
             }
-            catch { }
             return Svc.Commands.Commands.ContainsKey("/pdr");
         }
     }
@@ -161,25 +162,39 @@ internal sealed class GameCrossWorldTravelGateway : ICrossWorldTravelGateway
     /// Does NOT filter by IsPublic because CN active worlds have IsPublic == false;
     /// instead filters by DataCenter.RowId != 0 and prefers the local player's DataCenter.
     /// </summary>
-    private static (uint WorldId, uint DataCenterId) ResolveActiveWorld(string worldName, uint preferredDcId)
+    private (uint WorldId, uint DataCenterId) ResolveActiveWorld(string worldName, uint preferredDcId)
     {
+        if (string.IsNullOrEmpty(worldName)) return (0, 0);
         try
         {
-            var sheet = Svc.Data.GetExcelSheet<World>();
-            if (sheet == null) return (0, 0);
-            (uint WorldId, uint DataCenterId) fallback = (0, 0);
-            foreach (var row in sheet)
+            if (worldLookup == null)
             {
-                if (row.RowId == 0) continue;
-                var dcId = row.DataCenter.RowId;
-                if (dcId == 0) continue;
-                if (!string.Equals(row.Name.ToString(), worldName, StringComparison.Ordinal)) continue;
-                if (preferredDcId != 0 && dcId == preferredDcId)
-                    return (row.RowId, dcId);
-                if (fallback.WorldId == 0)
-                    fallback = (row.RowId, dcId);
+                var sheet = Svc.Data.GetExcelSheet<World>();
+                if (sheet == null) return (0, 0);
+                var map = new Dictionary<string, List<(uint WorldId, uint DcId)>>(StringComparer.Ordinal);
+                foreach (var row in sheet)
+                {
+                    if (row.RowId == 0) continue;
+                    var dcId = row.DataCenter.RowId;
+                    if (dcId == 0) continue;
+                    var name = row.Name.ToString();
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (!map.TryGetValue(name, out var list))
+                        map[name] = list = new List<(uint, uint)>(1);
+                    list.Add((row.RowId, dcId));
+                }
+                worldLookup = map;
             }
-            return fallback;
+
+            if (!worldLookup.TryGetValue(worldName, out var candidates) || candidates.Count == 0)
+                return (0, 0);
+            if (preferredDcId != 0)
+            {
+                for (var i = 0; i < candidates.Count; i++)
+                    if (candidates[i].DcId == preferredDcId)
+                        return candidates[i];
+            }
+            return candidates[0];
         }
         catch
         {

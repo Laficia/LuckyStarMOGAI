@@ -84,7 +84,9 @@ public sealed class SSpawnMonitor : IDisposable
     private void OnChat(IHandleableChatMessage message)
     {
         var state=Volatile.Read(ref active);
-        if(state==null || !string.Equals(message.Sender.TextValue.Trim(),"Sonar",StringComparison.OrdinalIgnoreCase))return;
+        if(state==null)return;
+        var senderText=message.Sender.TextValue;
+        if(!senderText.AsSpan().Trim().Equals("Sonar",StringComparison.OrdinalIgnoreCase))return;
         try
         {
             var payloads=message.Message.Payloads;

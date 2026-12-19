@@ -43,6 +43,8 @@ public readonly record struct NavigationStatus(
     };
 }
 
+public readonly record struct NavigationPlanSnapshot(bool Ready, bool Busy, bool PathRunning, bool MovementAllowed);
+
 internal interface INavigationProvider
 {
     NavigationBackend Kind { get; }
@@ -51,6 +53,7 @@ internal interface INavigationProvider
     bool IsPathRunning { get; }
     bool IsBusy { get; }
     bool IsMovementAllowed { get; }
+    NavigationPlanSnapshot GetSnapshot() => new(IsReady, IsBusy, IsPathRunning, IsMovementAllowed);
     float? BuildProgress => null;
     string? LastTerminationReason => null;
     bool? HasGroundLineOfSight(Vector3 from, Vector3 to) => null;
@@ -86,18 +89,15 @@ internal sealed class NavigationRouter(INavigationProvider navex, INavigationPro
     public NavigationStatus GetStatus()
     {
         var navexLoaded = navex.IsLoaded;
-        var navexReady = navexLoaded && navex.IsReady;
         var vnavLoaded = vnavmesh.IsLoaded;
-        var vnavReady = vnavLoaded && vnavmesh.IsReady;
         var provider = SelectProvider();
         var active = provider?.Kind ?? NavigationBackend.None;
-        var ready = provider?.IsReady ?? false;
-        var running = provider?.IsPathRunning ?? false;
-        var busy = provider?.IsBusy ?? false;
-        var allowed = provider?.IsMovementAllowed ?? false;
-        var progress = !ready ? provider?.BuildProgress : null;
+        var snap = provider?.GetSnapshot() ?? default;
+        var navexReady = navexLoaded && (active == NavigationBackend.Navex ? snap.Ready : navex.IsReady);
+        var vnavReady = vnavLoaded && (active == NavigationBackend.Vnavmesh ? snap.Ready : vnavmesh.IsReady);
+        var progress = !snap.Ready ? provider?.BuildProgress : null;
         var reason = provider?.LastTerminationReason;
-        return new(active, navexLoaded, navexReady, vnavLoaded, vnavReady, ready, busy, running, allowed, lockedBackend.HasValue, progress, reason);
+        return new(active, navexLoaded, navexReady, vnavLoaded, vnavReady, snap.Ready, snap.Busy, snap.PathRunning, snap.MovementAllowed, lockedBackend.HasValue, progress, reason);
     }
 
     public NavigationBackend Lock()

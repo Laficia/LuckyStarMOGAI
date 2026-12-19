@@ -115,6 +115,17 @@ internal sealed class NavexNavigationProvider : INavigationProvider
 
     public bool IsMovementAllowed => ActivePlanState() != PlanStatePaused;
 
+    public NavigationPlanSnapshot GetSnapshot()
+    {
+        if (!IsLoaded) return default;
+        var ready = IsReady;
+        var state = ActivePlanState();
+        var running = state is PlanStateMoving or PlanStatePaused;
+        var busy = state is PlanStatePlanning or PlanStateMoving or PlanStatePaused;
+        var allowed = state != PlanStatePaused;
+        return new(ready, busy, running, allowed);
+    }
+
     public bool? HasGroundLineOfSight(Vector3 from, Vector3 to)
     {
         if (!queryGroundLos.HasFunction || !FarmSession.Finite(from) || !FarmSession.Finite(to)) return null;
@@ -375,6 +386,20 @@ internal sealed class VnavmeshNavigationProvider : INavigationProvider
             try { return movementAllowed.InvokeFunc(); }
             catch { return false; }
         }
+    }
+
+    public NavigationPlanSnapshot GetSnapshot()
+    {
+        if (!IsLoaded) return default;
+        var ready = IsReady;
+        var running = IsPathRunning;
+        var busy = running;
+        if (!busy)
+        {
+            try { busy = pathfindInProgress.HasFunction && pathfindInProgress.InvokeFunc(); }
+            catch { busy = false; }
+        }
+        return new(ready, busy, running, IsMovementAllowed);
     }
 
     public bool Move(Vector3 destination, bool fly)
