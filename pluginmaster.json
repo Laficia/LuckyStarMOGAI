@@ -1,0 +1,34 @@
+[
+    {
+        "Author":  "Laficia",
+        "Name":  "【旧库停更】LuckyStarMOGAI 请通过 Laficia 统一主订阅库安装",
+        "InternalName":  "LaficiaRepoNotice",
+        "AssemblyVersion":  "1.0.0.1",
+        "Punchline":  "本订阅已停更，请换用统一主订阅库（无需安装此提示）",
+        "Description":  "本地址已停更，所有插件现仅通过统一主订阅库发布更新（无需安装本提示）：\nhttps://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json\n\n换源步骤：\n1. 在卫月「设置 → 第三方插件库」添加上方地址，保存并刷新。\n2. 停用或删除本旧订阅地址。\n3. 如已装插件来源仍绑定旧库，请保留配置卸载，再从主库重新安装（勿勾选删除配置）。\n\n适用插件：LuckyStarMOGAI",
+        "ApplicableVersion":  "any",
+        "RepoUrl":  "https://github.com/Laficia/DalamudPlugins",
+        "Tags":  [
+                     "旧库",
+                     "迁移",
+                     "Laficia",
+                     "LuckyStarMOGAI",
+                     "LuckyStar",
+                     "hunt",
+                     "RankS",
+                     "farm"
+                 ],
+        "DalamudApiLevel":  15,
+        "LoadRequiredState":  0,
+        "LoadSync":  false,
+        "CanUnloadAsync":  false,
+        "LoadPriority":  0,
+        "AcceptsFeedback":  false,
+        "DownloadLinkInstall":  "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+        "DownloadLinkUpdate":  "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+        "DownloadLinkTesting":  "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+        "LastUpdate":  1797709665,
+        "IsHide":  false,
+        "IsTestingExclusive":  false
+    }
+]
