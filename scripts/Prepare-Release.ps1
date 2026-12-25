@@ -1,6 +1,6 @@
 param(
-    [string]$Version = '0.0.0.21',
-    [string]$Changelog = '降低界面与热路径开销，进闸页默认刷新全四大区并新增落地自动开农开关（默认关）'
+    [string]$Version = '0.0.0.22',
+    [string]$Changelog = '进闸手动刷新冷却 5 分钟、缓存有效期调整为 25 分钟并规范请求 UA，新增版本更新检查（旧版停用）与强制启用 Sonar 检测。'
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)

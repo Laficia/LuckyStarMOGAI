@@ -64,6 +64,9 @@ public sealed partial class MainWindow
                 UiTheme.CardSeparator();
                 ImGui.TextUnformatted($"进闸缓存：{gateSnap.Source}，覆盖 {gateSnap.Worlds.Count} 服，{gateSnap.Mobs.Count} 只 S 怪");
             }
+            var ver = versionGate.Status;
+            ImGui.TextUnformatted($"版本检查：{ver.State}（当前 {ver.CurrentVersion} / 最新 {ver.LatestVersion ?? "未获取"}）");
+            ImGui.TextUnformatted($"Sonar 状态：{(sonarGuard.IsLoaded ? $"已启用（{sonarGuard.LoadedName}）" : "未启用")}");
         }
         UiTheme.EndCard();
 

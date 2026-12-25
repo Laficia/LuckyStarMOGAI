@@ -15,6 +15,8 @@ public sealed partial class MainWindow : Window, IDisposable
 {
     private readonly FarmController controller = new();
     private readonly FarmGateClient gateClient;
+    private readonly VersionGateClient versionGate;
+    private readonly SonarGuard sonarGuard;
     private uint? bRankTerritory;
     private BRankMap? bRankMap;
     private string? bRankDataError;
@@ -41,9 +43,11 @@ public sealed partial class MainWindow : Window, IDisposable
 
     public FarmController Controller => controller;
 
-    public MainWindow(FarmGateClient gateClient) : base("LuckyStarMOGAI###LuckyStarMOGAI")
+    public MainWindow(FarmGateClient gateClient, VersionGateClient versionGate, SonarGuard sonarGuard) : base("LuckyStarMOGAI###LuckyStarMOGAI")
     {
         this.gateClient = gateClient;
+        this.versionGate = versionGate;
+        this.sonarGuard = sonarGuard;
         Size = new Vector2(780, 580);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
@@ -62,8 +66,34 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void InvalidateHeaderCache() => nextHeaderProbeTick = 0;
 
+    public string? GetUsageBlockReason()
+    {
+        TryGetUsageBlockReason(out var reason, out _);
+        return reason.Length > 0 ? reason : null;
+    }
+
+    public bool TryGetUsageBlockReason(out string reason, out bool isOutdated)
+    {
+        var ver = versionGate.Status;
+        if (ver.IsOutdated)
+        {
+            isOutdated = true;
+            reason = $"当前版本 {ver.CurrentVersion} 已过期（最新版 {ver.LatestVersion}），请先在卫月更新后再使用。";
+            return true;
+        }
+        isOutdated = false;
+        if (!sonarGuard.IsLoaded)
+        {
+            reason = "未检测到已启用的 Sonar 插件，请先在卫月安装并开启 SonarPlugin 或 SonarPlugin-preview 后再使用。";
+            return true;
+        }
+        reason = "";
+        return false;
+    }
+
     private void EnsureHeaderProbe()
     {
+        versionGate.TickAutoCheck();
         var now = Environment.TickCount64;
         if (now < nextHeaderProbeTick) return;
         nextHeaderProbeTick = now + 250;
@@ -135,6 +165,16 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         using var _ = UiTheme.PushScope();
         EnsureHeaderProbe();
+        if (versionGate.IsOutdated)
+        {
+            DrawVersionBlockedCard();
+            return;
+        }
+        if (!sonarGuard.IsLoaded)
+        {
+            DrawSonarBlockedCard();
+            return;
+        }
         DrawHeroHeader();
         ImGui.Spacing();
         if (!ImGui.BeginTabBar("mainTab")) return;
@@ -451,6 +491,63 @@ public sealed partial class MainWindow : Window, IDisposable
         dl.AddRectFilled(pos, rowEnd, bgU32, 6f);
         dl.AddRect(pos, rowEnd, borderU32, 6f, ImDrawFlags.None, 1f);
         dl.ChannelsMerge();
+    }
+
+    private void DrawVersionBlockedCard()
+    {
+        var ver = versionGate.Status;
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (!UiTheme.BeginCard("VersionGateBlockedCard")) { UiTheme.EndCard(); return; }
+
+        UiTheme.SectionTitle("需要更新插件", "· 旧版本已停用");
+        UiTheme.CardSeparator();
+        ImGui.TextColored(UiTheme.Danger, $"当前版本：{ver.CurrentVersion}　|　最新版本：{ver.LatestVersion ?? "未知"}");
+        ImGui.Spacing();
+        ImGui.TextWrapped("本插件要求更新到最新版后才能继续使用。请在卫月「设置 → 第三方插件库」刷新以下统一主订阅库并更新 LuckyStarMOGAI：");
+        ImGui.Spacing();
+        ImGui.TextColored(UiTheme.Accent, VersionGateRules.FeedUrl);
+        if (ImGui.Button("复制主订阅地址"))
+            ImGui.SetClipboardText(VersionGateRules.FeedUrl);
+
+        ImGui.SameLine();
+        var wait = versionGate.RemainingManualCooldownSeconds(nowUnix);
+        var checking = versionGate.IsChecking;
+        ImGui.BeginDisabled(checking || wait > 0);
+        var label = checking ? "检查中..." : wait > 0 ? $"重新检查 ({wait}s)" : "重新检查版本";
+        if (UiTheme.PrimaryButton(label))
+            versionGate.TryTriggerCheck(manual: true);
+        ImGui.EndDisabled();
+
+        if (!string.IsNullOrEmpty(ver.Error))
+        {
+            ImGui.Spacing();
+            ImGui.TextColored(UiTheme.Warning, ver.Error);
+        }
+
+        ImGui.Spacing();
+        ImGui.TextColored(UiTheme.Muted, "更新完成后重新加载插件即可自动恢复。");
+        UiTheme.EndCard();
+    }
+
+    private void DrawSonarBlockedCard()
+    {
+        if (!UiTheme.BeginCard("SonarRequiredBlockedCard")) { UiTheme.EndCard(); return; }
+
+        UiTheme.SectionTitle("必须先启用 Sonar", "· 未检测到运行中的 Sonar 插件");
+        UiTheme.CardSeparator();
+        ImGui.TextWrapped("使用 LuckyStarMOGAI 前必须安装并启用 Sonar 插件（支持 SonarPlugin / SonarPlugin-preview / SonarPlugin-cn / Sonar）。检测到 Sonar 已加载后将自动解除限制。");
+        ImGui.Spacing();
+        ImGui.TextColored(UiTheme.Muted, "官方 Sonar 订阅库：");
+        ImGui.TextColored(UiTheme.Accent, SonarRequirementRules.OfficialRepoUrl);
+        if (ImGui.Button("复制 Sonar 订阅地址"))
+            ImGui.SetClipboardText(SonarRequirementRules.OfficialRepoUrl);
+        ImGui.SameLine();
+        if (UiTheme.PrimaryButton("重新检测 Sonar"))
+            sonarGuard.Refresh();
+
+        ImGui.Spacing();
+        ImGui.TextColored(UiTheme.Muted, "启用 Sonar 后无需重启游戏；如仍未解锁请点击上方「重新检测 Sonar」。");
+        UiTheme.EndCard();
     }
 
     private static float CheckboxWidth(string label) =>

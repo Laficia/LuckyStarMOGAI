@@ -17,7 +17,10 @@
 https://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json
 ```
 
-刷新后搜索 **LuckyStarMOGAI** 安装（使用前请先停用原版 LuckyStar 避免命令冲突）。
+刷新后搜索 **LuckyStarMOGAI** 安装（使用前请先停用原版 LuckyStar 避免命令冲突，并确保已启用 Sonar 插件）。
+
+- **进闸刷新**：手动刷新冷却 5 分钟，本地缓存有效期 25 分钟，无后台轮询，请求带项目标识 UA。
+- **使用条件**：启动后需保持 Sonar 插件开启（支持 `SonarPlugin` / `SonarPlugin-preview` / `SonarPlugin-cn` / `Sonar`）；检测到主订阅库有新版本时需更新后才能继续使用。
 
 | 命令 | 说明 |
 | --- | --- |

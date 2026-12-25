@@ -18,10 +18,11 @@ namespace LuckyStar;
 /// Primary: public BearToolkit single-request batch query for the active DC (5-8 worlds) or All-DCs (28 worlds),
 ///          reusing one anonymous CSRF session.
 /// Secondary fallback: public Garland Nest (single ~30KB gzip payload without spawn_scan), only when Bear fails.
-/// Zero background polling, strict 5-minute client cooldown, zero traffic to third-party proxy servers.
+/// Zero background polling, 5-minute manual refresh cooldown, 25-minute cache TTL, zero traffic to third-party proxy servers.
 /// </summary>
 public sealed class FarmGateClient : IDisposable
 {
+    public const string RepoUrl = "https://github.com/Laficia/LuckyStarMOGAI";
     private const string BearHomeUrl = "https://tracker.beartoolkit.com/";
     private const string BearApiUrl = "https://tracker.beartoolkit.com/api/lastDeathTimers";
     private const string NestUrl = "https://nest.garlandtools.cn/api/hunts/timers?tracker=1&all_worlds=1";
@@ -40,8 +41,15 @@ public sealed class FarmGateClient : IDisposable
     private int cacheVersion;
     private string? cachedBearCsrf;
     private bool isRefreshing;
-    private string statusMessage = "尚未刷新，请点击右上角「刷新」拉取全四大区 28 服进闸数据（优先熊站，每 5 分钟最多 1 次）";
+    private string statusMessage = $"尚未刷新，请点击右上角「刷新」拉取全四大区 28 服进闸数据（优先熊站，手动冷却 {FarmGatePolicy.MinCooldownMinutes} 分钟，缓存 {FarmGatePolicy.CacheTtlMinutes} 分钟）";
     private bool lastError;
+    private bool hasCacheNotice;
+
+    public static string BuildUserAgent(string? fallbackVersion = null)
+    {
+        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? fallbackVersion ?? "0.0.0.22";
+        return $"LuckyStarMOGAI/{version} (+{RepoUrl})";
+    }
 
     public FarmGateClient(string configDirectory)
     {
@@ -56,8 +64,7 @@ public sealed class FarmGateClient : IDisposable
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
-        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? "0.0.0.21";
-        http.DefaultRequestHeaders.UserAgent.ParseAdd($"LuckyStarMOGAI/{version}");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd(BuildUserAgent());
         http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         LoadDiskCache();
     }
@@ -95,11 +102,24 @@ public sealed class FarmGateClient : IDisposable
         get { lock (sync) return lastError; }
     }
 
+    public bool HasCacheNotice
+    {
+        get { lock (sync) return hasCacheNotice; }
+    }
+
     public long RemainingCooldownSeconds(long nowUnix)
     {
         lock (sync)
         {
             return policy.CanRefresh(nowUnix, out var wait) ? 0 : wait;
+        }
+    }
+
+    public long RemainingCacheSeconds(long nowUnix)
+    {
+        lock (sync)
+        {
+            return cache != null && policy.IsCacheFresh(nowUnix, out var remain) ? remain : 0;
         }
     }
 
@@ -123,11 +143,20 @@ public sealed class FarmGateClient : IDisposable
             }
             if (!policy.CanRefresh(now, out var wait))
             {
-                feedback = $"防频繁请求冷却中，请 {FarmGateEvaluator.FormatDuration(wait)} 后再刷新";
+                feedback = $"手动刷新冷却中，请 {FarmGateEvaluator.FormatDuration(wait)} 后再试";
+                return false;
+            }
+            if (cache != null && policy.IsCacheFresh(now, out var cacheRemain))
+            {
+                feedback = $"缓存仍在 {FarmGatePolicy.CacheTtlMinutes} 分钟有效期内（剩余 {FarmGateEvaluator.FormatDuration(cacheRemain)}），未发起网络请求";
+                hasCacheNotice = true;
+                lastError = false;
+                statusMessage = feedback;
                 return false;
             }
             isRefreshing = true;
             lastError = false;
+            hasCacheNotice = false;
             statusMessage = worlds.Length > 0
                 ? $"正在从熊站公开源单次拉取「{scopeLabel}」（{worlds.Length} 服 · 仅保留 7 只农怪 S 怪）..."
                 : "正在从备用雀巢公开源拉取全服农怪 S 怪进闸数据...";
@@ -197,7 +226,7 @@ public sealed class FarmGateClient : IDisposable
                     }
                 }
                 retryAfter ??= nestRetry;
-                CommitFailure($"熊站（{bearError}）与备用雀巢（{nestErr}）均暂不可用，已保留本地缓存；5 分钟后可重试", retryAfter);
+                CommitFailure($"熊站（{bearError}）与备用雀巢（{nestErr}）均暂不可用，已保留本地缓存；{FarmGatePolicy.MinCooldownMinutes} 分钟后可重试", retryAfter);
                 return;
             }
 
@@ -361,6 +390,7 @@ public sealed class FarmGateClient : IDisposable
             cacheVersion++;
             isRefreshing = false;
             lastError = false;
+            hasCacheNotice = false;
             statusMessage = msg;
             policy.RecordSuccess(nowUnix);
         }
@@ -374,6 +404,7 @@ public sealed class FarmGateClient : IDisposable
         {
             isRefreshing = false;
             lastError = true;
+            hasCacheNotice = false;
             statusMessage = msg;
             policy.RecordFailure(now, retryAfter);
         }

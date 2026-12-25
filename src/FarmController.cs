@@ -25,10 +25,12 @@ public sealed unsafe class FarmController : IDisposable
     private readonly GameCrossWorldTravelGateway travelGateway;
     private readonly CrossWorldTravelSession travel;
     private long nextTravelTick;
+    private long nextBlockCheckTick;
     private int pendingAutoStartFarmIndex = -1;
     private string pendingAutoStartWorld = "";
     private long pendingAutoStartDeadline;
     private bool currentTravelAutoStart;
+    public Func<string?>? ExternalBlockReasonProvider { get; set; }
     private sealed record RecoveryPlan(FarmProfile Profile, Vector3[] Points, FarmScope Scope, int FarmIndex);
     private sealed record BRankRecoveryPlan(BRankMap Map, Dictionary<uint, int> Goals, Dictionary<uint, int> Kills, FarmScope Scope);
     private RecoveryPlan? recoveryPlan;
@@ -108,8 +110,27 @@ public sealed unsafe class FarmController : IDisposable
         return "";
     }
 
+    private bool RejectIfExternallyBlocked(out string reason, bool notify = true)
+    {
+        var blocked = ExternalBlockReasonProvider?.Invoke();
+        if (string.IsNullOrEmpty(blocked))
+        {
+            reason = "";
+            return false;
+        }
+        reason = blocked;
+        if (notify)
+        {
+            Svc.Chat.PrintError("[LuckyStarMOGAI] " + reason);
+            Svc.Toasts.ShowError(reason);
+        }
+        return true;
+    }
+
     public bool TeleportToFarm(int farmIndex, out string message)
     {
+        if (RejectIfExternallyBlocked(out message))
+            return false;
         if (farmIndex < 0 || farmIndex >= FarmProfiles.Territories.Length)
         {
             message = "无效的农怪项目";
@@ -142,6 +163,8 @@ public sealed unsafe class FarmController : IDisposable
 
     public bool StartCrossWorldTravel(int farmIndex, string targetWorld, out string message, bool autoStartFarm = false)
     {
+        if (RejectIfExternallyBlocked(out message))
+            return false;
         if (farmIndex < 0 || farmIndex >= FarmGateSpecs.All.Length)
         {
             message = "无效的农怪目标";
@@ -217,6 +240,12 @@ public sealed unsafe class FarmController : IDisposable
         var farmIndex = pendingAutoStartFarmIndex;
         var expectedWorld = pendingAutoStartWorld;
         if (farmIndex < 0) return;
+
+        if (RejectIfExternallyBlocked(out var blockReason))
+        {
+            CancelTravel(blockReason);
+            return;
+        }
 
         if (now >= pendingAutoStartDeadline)
         {
@@ -362,6 +391,12 @@ public sealed unsafe class FarmController : IDisposable
     public bool Start(FarmProfile profile, IEnumerable<Vector3> points,FarmCheckpoint? checkpoint=null)
     {
         if(IsRunning || IsTraveling) return false;
+        if (RejectIfExternallyBlocked(out var blockReason, notify: false))
+        {
+            legacyStatus = blockReason;
+            cleanupError = "";
+            return false;
+        }
         var context=host.Context;
         var plan=new RecoveryPlan(profile,points.ToArray(),context.Scope,Plugin.Configuration.SelectedFarm);
         return StartFarm(plan,checkpoint,false);
@@ -455,6 +490,11 @@ public sealed unsafe class FarmController : IDisposable
     internal bool StartBRank(BRankMap map, IReadOnlyDictionary<uint, int> markGoals, IReadOnlyDictionary<uint, int>? restoredKills = null, bool resuming = false)
     {
         if (IsRunning || IsTraveling) return false;
+        if (RejectIfExternallyBlocked(out var blockReason, notify: false))
+        {
+            StopBRank(blockReason);
+            return false;
+        }
         ShowingBRank = true;
         ActiveProfile = null;
         cleanupError = "";
@@ -640,6 +680,20 @@ public sealed unsafe class FarmController : IDisposable
     }
     private void Update(IFramework framework)
     {
+        if (IsRunning || IsTraveling)
+        {
+            var tickNow = Environment.TickCount64;
+            if (tickNow >= nextBlockCheckTick)
+            {
+                nextBlockCheckTick = tickNow + 500;
+                if (RejectIfExternallyBlocked(out var blockReason, notify: false))
+                {
+                    Stop(blockReason);
+                    Notify(blockReason, sound: false);
+                    return;
+                }
+            }
+        }
         if (travel.IsActive)
         {
             var now = Environment.TickCount64;

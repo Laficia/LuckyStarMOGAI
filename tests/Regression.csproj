@@ -6,6 +6,7 @@
   <Compile Include="../src/NavigationEngine.cs" Link="NavigationEngine.cs" />
   <Compile Include="../src/FarmGateModels.cs" Link="FarmGateModels.cs" />
   <Compile Include="../src/CrossWorldTravel.cs" Link="CrossWorldTravel.cs" />
+  <Compile Include="../src/RuntimeRules.cs" Link="RuntimeRules.cs" />
   <EmbeddedResource Include="../src/Data/BRankRoutes.json" LogicalName="LuckyStar.BRankRoutes.json" />
 </ItemGroup>
 </Project>

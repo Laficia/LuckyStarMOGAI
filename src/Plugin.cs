@@ -17,6 +17,8 @@ public sealed class Plugin : IDalamudPlugin
     public static Configuration Configuration = null!;
     public readonly WindowSystem WindowSystem = new("LuckyStarMOGAI");
     private readonly FarmGateClient gateClient;
+    private readonly VersionGateClient versionGate;
+    private readonly SonarGuard sonarGuard;
     private MainWindow MainWindow { get; init; }
     private MiniHudWindow MiniHudWindow { get; init; }
     private readonly ICallGateProvider<string> status;
@@ -30,7 +32,10 @@ public sealed class Plugin : IDalamudPlugin
         Configuration.Initialize(Svc.PluginInterface);
 
         gateClient = new FarmGateClient(Svc.PluginInterface.ConfigDirectory.FullName);
-        MainWindow = new MainWindow(gateClient);
+        versionGate = new VersionGateClient(Svc.PluginInterface.ConfigDirectory.FullName);
+        sonarGuard = new SonarGuard();
+        MainWindow = new MainWindow(gateClient, versionGate, sonarGuard);
+        MainWindow.Controller.ExternalBlockReasonProvider = MainWindow.GetUsageBlockReason;
         MiniHudWindow = new MiniHudWindow(MainWindow.Controller, ToggleMainUI);
 
         status = Svc.PluginInterface.GetIpcProvider<string>("LuckyStarMOGAI.GetStatus");
@@ -57,6 +62,8 @@ public sealed class Plugin : IDalamudPlugin
         status.UnregisterFunc();
         resume.UnregisterFunc();
         MainWindow.Dispose();
+        sonarGuard.Dispose();
+        versionGate.Dispose();
         gateClient.Dispose();
         foreach (var command in registeredCommands) Svc.Commands.RemoveHandler(command);
         registeredCommands.Clear();
@@ -81,6 +88,12 @@ public sealed class Plugin : IDalamudPlugin
         }
         if (trimmed.Equals("start", StringComparison.OrdinalIgnoreCase))
         {
+            if (MainWindow.TryGetUsageBlockReason(out var blockReason, out _))
+            {
+                Svc.Chat.PrintError("[LuckyStarMOGAI] " + blockReason);
+                Svc.Toasts.ShowError(blockReason);
+                return;
+            }
             MainWindow.StartSelected();
             return;
         }
@@ -119,6 +132,12 @@ public sealed class Plugin : IDalamudPlugin
                     Svc.Chat.PrintError("[LuckyStarMOGAI] 用法：/luckystar b [正整数次数]");
                     return;
                 }
+            }
+            if (MainWindow.TryGetUsageBlockReason(out var blockReason, out _))
+            {
+                Svc.Chat.PrintError("[LuckyStarMOGAI] " + blockReason);
+                Svc.Toasts.ShowError(blockReason);
+                return;
             }
             MainWindow.StartBRankCommand(goal);
             return;

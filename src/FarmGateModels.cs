@@ -482,11 +482,14 @@ public static class FarmGateEvaluator
 
 /// <summary>
 /// Strict client-side rate limiter to avoid burdening public community trackers.
-/// Manual-only refresh, minimum 5-minute cooldown, and 5-minute failure/Retry-After backoff.
+/// Manual-only refresh: 5-minute manual cooldown and 25-minute cache TTL (plus Retry-After backoff on failure).
 /// </summary>
 public sealed class FarmGatePolicy
 {
     public const long MinCooldownSeconds = 300;
+    public const long MinCooldownMinutes = MinCooldownSeconds / 60;
+    public const long CacheTtlSeconds = 1500;
+    public const long CacheTtlMinutes = CacheTtlSeconds / 60;
     public const long MaxBackoffSeconds = 3600;
 
     public long NextAllowedUnix { get; private set; }
@@ -495,8 +498,21 @@ public sealed class FarmGatePolicy
     public void SeedFromCache(long fetchedAtUnix)
     {
         if (fetchedAtUnix > LastSuccessUnix) LastSuccessUnix = fetchedAtUnix;
-        var cooldownUntil = fetchedAtUnix + MinCooldownSeconds;
-        if (cooldownUntil > NextAllowedUnix) NextAllowedUnix = cooldownUntil;
+    }
+
+    public bool IsCacheFresh(long nowUnix, out long remainingSeconds)
+    {
+        if (LastSuccessUnix > 0)
+        {
+            var expireAt = LastSuccessUnix + CacheTtlSeconds;
+            if (nowUnix < expireAt)
+            {
+                remainingSeconds = expireAt - nowUnix;
+                return true;
+            }
+        }
+        remainingSeconds = 0;
+        return false;
     }
 
     public bool CanRefresh(long nowUnix, out long waitSeconds)

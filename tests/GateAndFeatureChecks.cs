@@ -240,24 +240,75 @@ internal static class GateAndFeatureChecks
             Assert(FarmGateParser.ExtractBearCsrfToken("<html>no token</html>") == null);
         });
 
-        Check("FarmGatePolicy enforces strict 5-minute cooldown, cache seed and Retry-After backoff", () =>
+        Check("FarmGatePolicy enforces 5-minute manual cooldown, 25-minute cache TTL and Retry-After backoff", () =>
         {
             var policy = new FarmGatePolicy();
+            Assert(FarmGatePolicy.MinCooldownSeconds == 300 && FarmGatePolicy.MinCooldownMinutes == 5);
+            Assert(FarmGatePolicy.CacheTtlSeconds == 1500 && FarmGatePolicy.CacheTtlMinutes == 25);
             Assert(policy.CanRefresh(1000, out var wait) && wait == 0);
+            Assert(!policy.IsCacheFresh(1000, out _));
 
+            // Seeding from cache sets 25-minute cache freshness without blocking manual check.
             policy.SeedFromCache(900);
-            Assert(!policy.CanRefresh(1000, out wait) && wait == 200);
-            Assert(policy.CanRefresh(1200, out _));
+            Assert(policy.CanRefresh(1000, out _));
+            Assert(policy.IsCacheFresh(1000, out var cacheRemain) && cacheRemain == 1400);
+            Assert(!policy.IsCacheFresh(2400, out _));
 
-            policy.RecordSuccess(1200);
-            Assert(!policy.CanRefresh(1499, out wait) && wait == 1);
-            Assert(policy.CanRefresh(1500, out _));
+            policy.RecordSuccess(2400);
+            Assert(!policy.CanRefresh(2699, out wait) && wait == 1);
+            Assert(policy.CanRefresh(2700, out _));
+            Assert(policy.IsCacheFresh(2700, out cacheRemain) && cacheRemain == 1200);
+            Assert(policy.IsCacheFresh(3899, out cacheRemain) && cacheRemain == 1);
+            Assert(!policy.IsCacheFresh(3900, out _));
 
-            policy.RecordFailure(1500, retryAfterSeconds: 60);
-            Assert(!policy.CanRefresh(1799, out wait) && wait == 1); // clamped to min 300s
+            policy.RecordFailure(3900, retryAfterSeconds: 60);
+            Assert(!policy.CanRefresh(4199, out wait) && wait == 1); // clamped to min 300s
 
-            policy.RecordFailure(2000, retryAfterSeconds: 99999);
-            Assert(!policy.CanRefresh(5599, out wait) && wait == 1); // clamped to max 3600s
+            policy.RecordFailure(4500, retryAfterSeconds: 99999);
+            Assert(!policy.CanRefresh(8099, out wait) && wait == 1); // clamped to max 3600s
+
+            // Validate User-Agent format accepted by HttpClient headers parser.
+            using var client = new System.Net.Http.HttpClient();
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("LuckyStarMOGAI/0.0.0.22 (+https://github.com/Laficia/LuckyStarMOGAI)");
+            Assert(client.DefaultRequestHeaders.UserAgent.ToString().Contains("LuckyStarMOGAI/0.0.0.22", StringComparison.Ordinal));
+            Assert(client.DefaultRequestHeaders.UserAgent.ToString().Contains("https://github.com/Laficia/LuckyStarMOGAI", StringComparison.Ordinal));
+        });
+
+        Check("VersionGateRules extracts feed version and enforces outdated blocking accurately", () =>
+        {
+            const string feed = """
+            [
+              { "InternalName": "RankA helper", "AssemblyVersion": "9.9.9.9" },
+              { "InternalName": "LuckyStarMOGAI", "AssemblyVersion": "0.0.0.23" }
+            ]
+            """;
+            using var doc = JsonDocument.Parse(feed);
+            var raw = VersionGateRules.ExtractPluginVersion(doc.RootElement);
+            Assert(raw == "0.0.0.23", $"expected 0.0.0.23, got {raw}");
+            Assert(VersionGateRules.TryParseVersion(raw, out var latest));
+            Assert(VersionGateRules.TryParseVersion("0.0.0.22", out var current));
+            Assert(VersionGateRules.TryParseVersion("v0.0.0.23", out var sameWithPrefix));
+            Assert(latest == sameWithPrefix);
+
+            var outdated = VersionGateRules.Evaluate(current, latest, 1234);
+            Assert(outdated.IsOutdated && outdated.State == VersionGateState.Outdated);
+
+            var upToDate = VersionGateRules.Evaluate(latest, latest, 1234);
+            Assert(!upToDate.IsOutdated && upToDate.State == VersionGateState.UpToDate);
+
+            var unknown = VersionGateRules.Evaluate(current, null, 0, "network down");
+            Assert(!unknown.IsOutdated && unknown.State == VersionGateState.Unknown);
+        });
+
+        Check("SonarRequirementRules matches known Sonar plugin names strictly when loaded", () =>
+        {
+            Assert(SonarRequirementRules.MatchesSonarPlugin("SonarPlugin"));
+            Assert(SonarRequirementRules.MatchesSonarPlugin("SonarPlugin-preview"));
+            Assert(SonarRequirementRules.MatchesSonarPlugin("sonarplugin-cn"));
+            Assert(!SonarRequirementRules.MatchesSonarPlugin("MySonarHelper"));
+
+            Assert(!SonarRequirementRules.IsSonarLoaded([("SonarPlugin-preview", false), ("Navex", true)], out _));
+            Assert(SonarRequirementRules.IsSonarLoaded([("Navex", true), ("SonarPlugin-preview", true)], out var name) && name == "SonarPlugin-preview");
         });
 
         Check("FarmGateQuery supports All-DC and per-DC comparison, urgency sorting and 3h-soon counts", () =>

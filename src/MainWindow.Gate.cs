@@ -370,6 +370,7 @@ public sealed partial class MainWindow
 
             var isRefreshing = gateClient.IsRefreshing;
             var cooldownWait = gateClient.RemainingCooldownSeconds(nowUnix);
+            var cacheRemain = gateClient.RemainingCacheSeconds(nowUnix);
             var refreshLabel = isRefreshing
                 ? "刷新中..."
                 : cooldownWait > 0
@@ -382,9 +383,12 @@ public sealed partial class MainWindow
                 gateClient.TryRefreshScope(FarmGateSpecs.AllDcScope, out _);
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
+                var cacheHint = cacheRemain > 0
+                    ? $"当前缓存仍在 {FarmGatePolicy.CacheTtlMinutes} 分钟有效期内（剩余 {FarmGateEvaluator.FormatDuration(cacheRemain)}），点击不会发起网络请求。"
+                    : $"缓存已超过 {FarmGatePolicy.CacheTtlMinutes} 分钟，点击将 1 次批量拉齐全部四大区 28 服（熊站优先，不可达回退雀巢）。";
                 ImGui.SetTooltip(cooldownWait > 0
-                    ? $"防频繁请求硬冷却中（剩余 {FarmGateEvaluator.FormatDuration(cooldownWait)}）。\n切换大区、排序、筛选均直接读取本地缓存，0 网络请求。"
-                    : "点击 1 次熊站批量请求拉齐全部四大区 28 服（切换大区 0 请求）；若不可达自动回退公开雀巢。\n严格 5 分钟冷却、零后台轮询、绝不请求魔法水桶服务器。");
+                    ? $"手动刷新冷却中（剩余 {FarmGateEvaluator.FormatDuration(cooldownWait)}）。\n{cacheHint}"
+                    : $"{cacheHint}\n手动冷却 {FarmGatePolicy.MinCooldownMinutes} 分钟、缓存 {FarmGatePolicy.CacheTtlMinutes} 分钟、零后台轮询、绝不请求魔法水桶服务器。");
             }
             ImGui.EndDisabled();
 
@@ -441,9 +445,9 @@ public sealed partial class MainWindow
                     gateFilterFarmIndex = gateFilterFarmIndex == idx ? -1 : idx;
             }
 
-            if (gateClient.HasError || cache == null || gateClient.IsRefreshing)
+            if (gateClient.HasError || gateClient.HasCacheNotice || cache == null || gateClient.IsRefreshing)
             {
-                ImGui.TextColored(gateClient.HasError ? UiTheme.Warning : UiTheme.Muted, gateClient.StatusMessage);
+                ImGui.TextColored(gateClient.HasError ? UiTheme.Warning : gateClient.HasCacheNotice ? UiTheme.Accent : UiTheme.Muted, gateClient.StatusMessage);
             }
 
             if (traveling)
@@ -470,7 +474,7 @@ public sealed partial class MainWindow
             ImGui.Spacing();
         }
 
-        ImGui.TextColored(UiTheme.Muted, "数据源：优先直连公开熊站（刷新默认 1 次拉齐全四大区 28 服），次选公开雀巢；无后台轮询、5 分钟硬冷却、零占用魔法水桶服务器。");
+        ImGui.TextColored(UiTheme.Muted, $"数据源：优先直连公开熊站（刷新默认 1 次拉齐全四大区 28 服），次选公开雀巢；无后台轮询、手动冷却 {FarmGatePolicy.MinCooldownMinutes} 分钟、缓存 {FarmGatePolicy.CacheTtlMinutes} 分钟、零占用魔法水桶服务器。");
     }
 
     private void DrawGateDcButton(string dc, string currentDc, Vector4 tint)
