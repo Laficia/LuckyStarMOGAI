@@ -167,7 +167,6 @@ internal sealed class NavexNavigationProvider : INavigationProvider
             lastTerminationReason = null;
             var mode = fly ? ModeHybrid : ModeGround;
             var plan = moveTo.InvokeFunc(destination, mode, 0.25f);
-            if (plan == 0 && fly) plan = moveTo.InvokeFunc(destination, ModeFlight, 0.25f);
             trackedPlanId = plan;
             return plan != 0;
         }
@@ -430,11 +429,16 @@ internal sealed class VnavmeshNavigationProvider : INavigationProvider
 
     public void Stop()
     {
-        if (!Svc.Commands.ProcessCommand("/vnav stop") && pathStop.HasAction)
+        if (pathStop.HasAction)
         {
-            try { pathStop.InvokeAction(); }
-            catch (Exception ex) { Svc.Log.Warning(ex, "LuckyStarMOGAI vnavmesh Path.Stop 调用失败"); }
+            try
+            {
+                pathStop.InvokeAction();
+                return;
+            }
+            catch (Exception ex) { Svc.Log.Warning(ex, "LuckyStarMOGAI vnavmesh Path.Stop 调用失败，回退命令停止"); }
         }
+        Svc.Commands.ProcessCommand("/vnav stop");
     }
 
     public Vector3? GroundPoint(Vector3 position)

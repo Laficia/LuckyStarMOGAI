@@ -51,7 +51,7 @@ internal static class LegacyChecks
             player.Position = new(10, 0, 0);
             Svc.Objects.LocalPlayer = player;
             Tick();
-            Assert(patrol.DataIndex == 1 && Flights().Count == 1);
+            Assert(patrol.DataIndex == 0 && patrol.WaitingFirst && Flights().Count == 1);
         });
         Check("mount and dismount wait for confirmation without repeating commands each frame", () =>
         {

@@ -34,6 +34,9 @@ public unsafe class LegacyFarmController : IDisposable
     private HashSet<uint> targetNames = MobsData.Nameid;
     private long nextMountAt, nextTakeoffAt, nextDismountAt;
     private long? dismountStartedAt;
+    private long? takeoffPhaseStartedAt;
+    private string takeoffStep = "";
+    private long? groundedWhileFlyingSince;
     private long throttleTime;
 
     public void SetRotationCallbacks(Action<bool>? control, Action? focus)
@@ -72,7 +75,7 @@ public unsafe class LegacyFarmController : IDisposable
         Svc.Framework.Update -= OnUpdate;
     }
 
-    public void Start(List<(float X, float Y, float Z)> points, uint[]? selectedNames = null)
+    public void Start(List<(float X, float Y, float Z)> points, uint[]? selectedNames = null, IReadOnlyDictionary<Vector3, uint>? pointTypes = null)
     {
         if (points.Count == 0 || selectedNames is { Length: 0 })
             throw new InvalidOperationException("请至少勾选一种有巡航点位的小怪");
@@ -80,7 +83,9 @@ public unsafe class LegacyFarmController : IDisposable
             throw new InvalidOperationException("请等待角色和地图加载完成");
 
         Reset();
-        CurrentList = GetShortestPath(points);
+        CurrentList = GetShortestPath(points, Svc.Objects.LocalPlayer.Position, pointTypes);
+        if (CurrentList.Count == 0)
+            throw new InvalidOperationException("没有可用的有效巡航点位");
         targetNames = selectedNames == null ? MobsData.Nameid : new HashSet<uint>(selectedNames);
         if (rotationSwitch != null) rotationSwitch(true); else TurnOnAE();
         State = "准备农怪";
@@ -104,10 +109,12 @@ public unsafe class LegacyFarmController : IDisposable
 
     public void ForceSkipFirst()
     {
+        if (CurrentList.Count == 0) return;
         positioning?.Reset();
         navigation?.Reset();
         atCombatPoint = false;
-        DataIndex++;
+        groundedWhileFlyingSince = null;
+        DataIndex = (DataIndex + 1) % CurrentList.Count;
         throttleTime = 0;
         WaitingFirst = false;
         NeedToTakeOff = true;
@@ -123,6 +130,9 @@ public unsafe class LegacyFarmController : IDisposable
         WaitingFirst = false;
         throttleTime = 0;
         dismountStartedAt = null;
+        takeoffPhaseStartedAt = null;
+        takeoffStep = "";
+        groundedWhileFlyingSince = null;
         nextMountAt = nextTakeoffAt = nextDismountAt = 0;
         PosDistance = 0;
         DataIndex = 0;
@@ -151,8 +161,15 @@ public unsafe class LegacyFarmController : IDisposable
         {
             NeedToTakeOff = true;
             nextDismountAt = 0;
+            groundedWhileFlyingSince = null;
             if (!Svc.Condition[ConditionFlag.Mounted])
             {
+                if (takeoffStep != "上坐骑") { takeoffStep = "上坐骑"; takeoffPhaseStartedAt = now; }
+                if (now - takeoffPhaseStartedAt >= 15000)
+                {
+                    StopWithReason("上坐骑超时，农怪已停止，请检查当前位置");
+                    return;
+                }
                 State = "上坐骑";
                 nextTakeoffAt = 0;
                 if (now >= nextMountAt)
@@ -165,6 +182,12 @@ public unsafe class LegacyFarmController : IDisposable
             nextMountAt = 0;
             if (!Svc.Condition[ConditionFlag.InFlight])
             {
+                if (takeoffStep != "起飞") { takeoffStep = "起飞"; takeoffPhaseStartedAt = now; }
+                if (now - takeoffPhaseStartedAt >= 15000)
+                {
+                    StopWithReason("起飞超时，农怪已停止，请检查飞行解锁或当前位置");
+                    return;
+                }
                 State = "起飞";
                 // A jump can be accepted before the game switches to flight.
                 if (now >= nextTakeoffAt)
@@ -176,16 +199,25 @@ public unsafe class LegacyFarmController : IDisposable
             else
             {
                 NeedToTakeOff = false;
+                takeoffPhaseStartedAt = null;
+                takeoffStep = "";
                 nextTakeoffAt = 0;
             }
             return; // 起飞流程未完成时不执行寻路
         }
 
+        takeoffPhaseStartedAt = null;
+        takeoffStep = "";
         Run(player.Position, now);
     }
 
     private void Run(Vector3 playerPosition, long now)
     {
+        if (CurrentList.Count == 0)
+        {
+            StopWithReason("巡航点位为空，农怪已停止");
+            return;
+        }
         if (DataIndex >= CurrentList.Count)
         {
             DataIndex = 0;
@@ -234,9 +266,24 @@ public unsafe class LegacyFarmController : IDisposable
         }
         if (xzDist >= 5 && !atCombatPoint)
         {
+            if (!Svc.Condition[ConditionFlag.InFlight])
+            {
+                groundedWhileFlyingSince ??= now;
+                if (now - groundedWhileFlyingSince >= 2000)
+                {
+                    groundedWhileFlyingSince = null;
+                    flyingToPoint = false;
+                    navigation?.Reset();
+                    ReadyToTheNextPos = true;
+                    NeedToTakeOff = true;
+                    return;
+                }
+            }
+            else groundedWhileFlyingSince = null;
             CheckFlight(now);
             return;
         }
+        groundedWhileFlyingSince = null;
 
         var hasMob = HasNearbyMob(playerPosition);
         if (xzDist < 3 && (hasMob || WaitingFirst) && Svc.Condition[ConditionFlag.InFlight] &&
@@ -311,7 +358,7 @@ public unsafe class LegacyFarmController : IDisposable
         if (WaitingFirst && Plugin.Configuration.DelayEnable)
         {
             if (throttleTime == 0)
-                throttleTime = now + Plugin.Configuration.DelayTime * 1000L;
+                throttleTime = now + Math.Clamp(Plugin.Configuration.DelayTime, 0, 120) * 1000L;
             if (now < throttleTime)
             {
                 navigation?.Suspend(now);
@@ -332,7 +379,7 @@ public unsafe class LegacyFarmController : IDisposable
             return;
         }
 
-        if (DataIndex >= CurrentList.Count)
+        if (CurrentList.Count == 0 || DataIndex >= CurrentList.Count - 1)
         {
             DataIndex = 0;
             WaitingFirst = true;
@@ -468,32 +515,24 @@ public unsafe class LegacyFarmController : IDisposable
     // ---- 路径规划 ----
 
     /// <summary>
-    /// 贪心最近邻算法计算路径顺序，从玩家当前位置出发。
-    /// 使用三维距离排序以避免垂直距离差异导致路径跳跃（与 XZ 距离判断接近不同，
-    /// 此处是为了保证整体路径连续性）。
+    /// 跨类距离感知聚簇 + 多起点 NN 与有界 2-opt 闭环优化，从玩家当前位置附近切入。
+    /// 重叠怪类自动合并混排，分居不同片区的怪类保持各自连续不拆半，并确保有限步终止不卡死。
     /// </summary>
-    public static List<(float X, float Y, float Z)> GetShortestPath(List<(float X, float Y, float Z)> points)
+    public static List<(float X, float Y, float Z)> GetShortestPath(
+        List<(float X, float Y, float Z)> points,
+        Vector3? startPosition = null,
+        IReadOnlyDictionary<Vector3, uint>? pointTypes = null)
     {
-        if (points.Count <= 1)
-            return [.. points];
+        if (points.Count == 0) return [];
+        var vectors = new List<Vector3>(points.Count);
+        for (var i = 0; i < points.Count; i++)
+            vectors.Add(new(points[i].X, points[i].Y, points[i].Z));
 
-        // 拷贝，避免修改调用方传入的原始列表
-        var remaining = new List<(float X, float Y, float Z)>(points);
-        var path = new List<(float X, float Y, float Z)>(remaining.Count);
-
-        var playerPos = Svc.Objects.LocalPlayer!.Position;
-        var current = remaining.OrderBy(p => Distance((playerPos.X, playerPos.Y, playerPos.Z), p)).First();
-        path.Add(current);
-        remaining.Remove(current);
-
-        while (remaining.Count > 0)
-        {
-            var nearest = remaining.OrderBy(p => Distance(current, p)).First();
-            path.Add(nearest);
-            current = nearest;
-            remaining.Remove(current);
-        }
-
+        var origin = startPosition ?? Svc.Objects.LocalPlayer?.Position ?? vectors[0];
+        var ordered = FarmRoutePlanner.PlanCycle(vectors, origin, pointTypes);
+        var path = new List<(float X, float Y, float Z)>(ordered.Count);
+        for (var i = 0; i < ordered.Count; i++)
+            path.Add((ordered[i].X, ordered[i].Y, ordered[i].Z));
         return path;
     }
 

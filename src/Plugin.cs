@@ -126,10 +126,10 @@ public sealed class Plugin : IDalamudPlugin
             if (rest.Length > 0)
             {
                 if (int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
-                    goal = parsed;
+                    goal = Math.Clamp(parsed, 1, 9999);
                 else
                 {
-                    Svc.Chat.PrintError("[LuckyStarMOGAI] 用法：/luckystar b [正整数次数]");
+                    Svc.Chat.PrintError("[LuckyStarMOGAI] 用法：/luckystar b [1-9999]");
                     return;
                 }
             }

@@ -42,10 +42,13 @@ public sealed partial class MainWindow
 
             var etDisplay = isFullMoon ? $"{etText}（满月）" : etText;
             var etW = ImGui.CalcTextSize(etDisplay).X + 4f;
-            var prevRightLocal = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + ImGui.GetScrollX();
-            var rightLocal = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - 10f;
-            if (rightLocal - etW > prevRightLocal + 10f)
-                ImGui.SameLine(rightLocal - etW);
+            var rightScreenX = UiTheme.CardContentRightScreenX(10f);
+            var targetScreenX = rightScreenX - etW;
+            if (targetScreenX > ImGui.GetItemRectMax().X + 10f)
+            {
+                ImGui.SameLine(0f, 0f);
+                ImGui.SetCursorScreenPos(new Vector2(targetScreenX, ImGui.GetCursorScreenPos().Y));
+            }
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(isFullMoon ? UiTheme.Success : UiTheme.Warning, etDisplay);
         }
@@ -104,14 +107,18 @@ public sealed partial class MainWindow
         ImGui.Spacing();
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(UiTheme.Muted, "洞穴：");
-        var caveRowRightX = ImGui.GetCursorScreenPos().X + (width > 0f ? width - 20f : ImGui.GetContentRegionAvail().X - 10f);
+        var caveRowRightX = UiTheme.CardContentRightScreenX(10f);
+        var anyCave = false;
         for (var i = 0; i < RubyCaves.All.Length; i++)
         {
             var cbW = CheckboxWidth(RubyCaves.All[i].Name);
             if (ImGui.GetItemRectMax().X + 6f + cbW <= caveRowRightX)
                 ImGui.SameLine(0, 6f);
             if (ImGui.Checkbox(RubyCaves.All[i].Name, ref config.RubyCaves[i])) config.Save();
+            if (config.RubyCaves[i]) anyCave = true;
         }
+        if (!anyCave)
+            ImGui.TextColored(UiTheme.Warning, "请至少保留一个洞穴，否则红玉海无法启动。");
         ImGui.EndDisabled();
 
         UiTheme.CardSeparator();
@@ -131,10 +138,10 @@ public sealed partial class MainWindow
         UiTheme.SectionTitle("安全、狩猎与提醒");
         UiTheme.CardSeparator();
 
-        DrawRightAlignedIntRow("连续死亡熔断上限", "次##MaxDeath", ref config.MaxDeathRecoveries, 1, 10, width,
-            "单次会话连续死亡超过此次数将触发熔断并停止任务；产生有效击杀或重新启动后清零。");
-        DrawRightAlignedIntRow("装备低耐久预警阈值", "%##Durability", ref config.DurabilityWarningThreshold, 0, 50, width,
-            "挂机期间每 30 秒检查一次身上装备（跳过灵魂水晶），低于此阈值提醒一次；设为 0 关闭。");
+        DrawRightAlignedIntRow("连续死亡熔断上限", "次##MaxDeath", ref config.MaxDeathRecoveries, 1, 10,
+            "单次会话连续死亡超过此次数将触发熔断并停止任务；产生有效击杀或重新启动后清零。", MarkConfigDirty);
+        DrawRightAlignedIntRow("装备低耐久预警阈值", "%##Durability", ref config.DurabilityWarningThreshold, 0, 50,
+            "挂机期间每 30 秒检查一次身上装备（跳过灵魂水晶），低于此阈值提醒一次；设为 0 关闭。", MarkConfigDirty);
 
         UiTheme.CardSeparator();
 
@@ -167,29 +174,21 @@ public sealed partial class MainWindow
         UiTheme.EndCard();
     }
 
-    private static void DrawRightAlignedIntRow(string label, string inputLabel, ref int value, int min, int max, float cardWidth, string tooltip)
+    private static void DrawRightAlignedIntRow(string label, string inputLabel, ref int value, int min, int max, string tooltip, Action onChanged)
     {
-        var labelStartX = ImGui.GetCursorPosX();
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(UiTheme.TextBright, label);
         const float inputW = 76f;
         var unitEnd = inputLabel.IndexOf('#');
         var unitText = unitEnd >= 0 ? inputLabel[..unitEnd] : inputLabel;
         var ctrlTotalW = inputW + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(unitText).X;
-        var rightLocal = cardWidth > 0f
-            ? labelStartX + cardWidth - 20f
-            : labelStartX + ImGui.GetContentRegionAvail().X - 10f;
-        var prevRightLocal = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + ImGui.GetScrollX();
-        if (rightLocal - ctrlTotalW > prevRightLocal + 8f)
-            ImGui.SameLine(rightLocal - ctrlTotalW);
-        else
-            ImGui.SameLine();
+        UiTheme.SameLineRightAligned(ctrlTotalW, rightPadding: 10f);
 
         ImGui.SetNextItemWidth(inputW);
         if (ImGui.InputInt(inputLabel, ref value))
         {
             value = Math.Clamp(value, min, max);
-            Plugin.Configuration.Save();
+            onChanged();
         }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(tooltip);

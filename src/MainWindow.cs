@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private NavigationStatus cachedNavStatus;
     private string cachedCombatAvail = "";
     private long nextHeaderProbeTick;
+    private long configDirtySaveAt;
 
     private static readonly int[] RowOrder = [1, 2, 3, 0, 4, 5, 6];
     private static readonly int[] QuickGoals = [1, 5, 10, 20];
@@ -59,10 +60,21 @@ public sealed partial class MainWindow : Window, IDisposable
         bRankKillInput = savedGoal > 0 ? savedGoal.ToString(CultureInfo.InvariantCulture) : "1";
     }
 
-    public void Dispose() => controller.Dispose();
+    public void Dispose() { FlushPendingConfigSave(force: true); controller.Dispose(); }
+    public override void OnClose() { FlushPendingConfigSave(force: true); base.OnClose(); }
     public void Stop() { controller.Stop(); InvalidateHeaderCache(); }
     public string StatusJson() => controller.StatusJson();
     public string NavigationSummary() => controller.NavigationSummary();
+
+    private void MarkConfigDirty() => configDirtySaveAt = Environment.TickCount64 + 400;
+
+    private void FlushPendingConfigSave(bool force = false)
+    {
+        if (configDirtySaveAt == 0) return;
+        if (!force && Environment.TickCount64 < configDirtySaveAt) return;
+        configDirtySaveAt = 0;
+        Plugin.Configuration.Save();
+    }
 
     private void InvalidateHeaderCache() => nextHeaderProbeTick = 0;
 
@@ -118,7 +130,11 @@ public sealed partial class MainWindow : Window, IDisposable
         var started = controller.Start(profile, points, checkpoint);
         InvalidateHeaderCache();
         if (config.SelectedFarm != 0 && started) return true;
-        var message = started ? $"农怪已启动（{controller.NavigationEngineName}）：{controller.State}" : "无法开始农怪：" + controller.State;
+        var message = started
+            ? controller.IsWaitingNavigation
+                ? controller.State
+                : $"农怪已启动（{controller.NavigationEngineName}）：{controller.State}"
+            : "无法开始农怪：" + controller.State;
         if (started) { Svc.Chat.Print("[LuckyStarMOGAI] " + message); Svc.Toasts.ShowNormal(message); }
         else { Svc.Chat.PrintError("[LuckyStarMOGAI] " + message); Svc.Toasts.ShowError(message); Svc.Log.Warning(message); }
         return started;
@@ -164,50 +180,58 @@ public sealed partial class MainWindow : Window, IDisposable
     public override void Draw()
     {
         using var _ = UiTheme.PushScope();
-        EnsureHeaderProbe();
-        if (versionGate.IsOutdated)
+        try
         {
-            DrawVersionBlockedCard();
-            return;
+            FlushPendingConfigSave();
+            EnsureHeaderProbe();
+            if (versionGate.IsOutdated)
+            {
+                DrawVersionBlockedCard();
+                return;
+            }
+            if (!sonarGuard.IsLoaded)
+            {
+                DrawSonarBlockedCard();
+                return;
+            }
+            DrawHeroHeader();
+            ImGui.Spacing();
+            if (!ImGui.BeginTabBar("mainTab")) return;
+            if (ImGui.BeginTabItem("农怪"))
+            {
+                if (ImGui.BeginChild("FarmContent", Vector2.Zero)) DrawFarmTab();
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("进闸情况"))
+            {
+                if (ImGui.BeginChild("GateContent", Vector2.Zero)) DrawGateTab();
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("B级狩猎"))
+            {
+                if (ImGui.BeginChild("HuntContent", Vector2.Zero)) DrawBRankTab();
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("运行设置"))
+            {
+                if (ImGui.BeginChild("SettingsContent", Vector2.Zero)) DrawSettingsTab();
+                ImGui.EndChild();
+                ImGui.EndTabItem();
+            }
+            if (Plugin.Configuration.DevMode && ImGui.BeginTabItem("Debug"))
+            {
+                DrawDebugTab();
+                ImGui.EndTabItem();
+            }
+            ImGui.EndTabBar();
         }
-        if (!sonarGuard.IsLoaded)
+        finally
         {
-            DrawSonarBlockedCard();
-            return;
+            UiTheme.RecoverCards();
         }
-        DrawHeroHeader();
-        ImGui.Spacing();
-        if (!ImGui.BeginTabBar("mainTab")) return;
-        if (ImGui.BeginTabItem("农怪"))
-        {
-            if (ImGui.BeginChild("FarmContent", Vector2.Zero)) DrawFarmTab();
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("进闸情况"))
-        {
-            if (ImGui.BeginChild("GateContent", Vector2.Zero)) DrawGateTab();
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("B级狩猎"))
-        {
-            if (ImGui.BeginChild("HuntContent", Vector2.Zero)) DrawBRankTab();
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("运行设置"))
-        {
-            if (ImGui.BeginChild("SettingsContent", Vector2.Zero)) DrawSettingsTab();
-            ImGui.EndChild();
-            ImGui.EndTabItem();
-        }
-        if (Plugin.Configuration.DevMode && ImGui.BeginTabItem("Debug"))
-        {
-            DrawDebugTab();
-            ImGui.EndTabItem();
-        }
-        ImGui.EndTabBar();
     }
 
     private void DrawHeroHeader()
@@ -229,7 +253,7 @@ public sealed partial class MainWindow : Window, IDisposable
         if (stopClicked) Stop();
         ImGui.EndDisabled();
 
-        if (!controller.ShowingBRank && !controller.ShowingRuby && controller.Legacy.DataIndex == 0 && controller.Legacy.WaitingFirst)
+        if (controller.IsRunning && !controller.ShowingBRank && !controller.ShowingRuby && controller.Legacy.DataIndex == 0 && controller.Legacy.WaitingFirst)
         {
             ImGui.SameLine(0, 5f);
             if (UiTheme.PrimaryButton("强制跳过")) controller.Legacy.ForceSkipFirst();
@@ -259,23 +283,30 @@ public sealed partial class MainWindow : Window, IDisposable
         var rotText = $"{rotShort} · {(rotOk ? "就绪" : "待配置")}";
         var elapsedText = controller.Elapsed.HasValue ? $"耗时 {UiTheme.FormatElapsed(controller.Elapsed)}" : "";
 
-        var navBadgeW = ImGui.CalcTextSize(navText).X + 26f;
-        var rotBadgeW = ImGui.CalcTextSize(rotText).X + 26f;
+        var navBadgeW = UiTheme.BadgeWidth(navText);
+        var rotBadgeW = UiTheme.BadgeWidth(rotText);
         var elapsedW = elapsedText.Length > 0 ? ImGui.CalcTextSize(elapsedText).X + 10f : 0f;
         var rightGroupW = elapsedW + navBadgeW + 6f + rotBadgeW;
-        var availRightX = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - 10f;
+        var curScreenX = ImGui.GetCursorScreenPos().X;
+        var rightScreenX = UiTheme.CardContentRightScreenX(10f);
         var minStatusW = 120f;
-        var fitOnOneRow = availRightX - ImGui.GetCursorPosX() >= rightGroupW + minStatusW;
+        var fitOnOneRow = rightScreenX - curScreenX >= rightGroupW + minStatusW;
 
         ImGui.AlignTextToFramePadding();
         if (fitOnOneRow)
-            ImGui.PushTextWrapPos(Math.Max(ImGui.GetCursorPosX() + 80f, availRightX - rightGroupW - 8f));
+        {
+            var statusWrapScreenX = Math.Max(curScreenX + 80f, rightScreenX - rightGroupW - 8f);
+            ImGui.PushTextWrapPos(statusWrapScreenX - ImGui.GetWindowPos().X + ImGui.GetScrollX());
+        }
         ImGui.TextColored(controller.CleanupFailed ? UiTheme.Danger : running ? UiTheme.Success : traveling ? UiTheme.Accent : UiTheme.TextBright, controller.State);
+        var row1MinBottomY = ImGui.GetItemRectMax().Y;
         if (fitOnOneRow)
         {
             ImGui.PopTextWrapPos();
-            var prevRightLocal = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + ImGui.GetScrollX();
-            ImGui.SameLine(Math.Max(prevRightLocal + 8f, availRightX - rightGroupW));
+            var prevRightScreenX = ImGui.GetItemRectMax().X;
+            var targetScreenX = Math.Max(prevRightScreenX + 8f, rightScreenX - rightGroupW);
+            ImGui.SameLine(0f, 0f);
+            ImGui.SetCursorScreenPos(new Vector2(targetScreenX, ImGui.GetCursorScreenPos().Y));
         }
 
         if (elapsedText.Length > 0)
@@ -307,6 +338,11 @@ public sealed partial class MainWindow : Window, IDisposable
                 ? $"当前循环引擎：{CombatRotationSession.Names[(int)config.Rotation]}（接口就绪）\n状态：{controller.CombatStatus}"
                 : $"循环引擎未就绪：{combatAvail}");
 
+        var row1NextY = Math.Max(row1MinBottomY, ImGui.GetItemRectMax().Y) + ImGui.GetStyle().ItemSpacing.Y;
+        var curAfterRow1 = ImGui.GetCursorScreenPos();
+        if (curAfterRow1.Y < row1NextY)
+            ImGui.SetCursorScreenPos(new Vector2(curAfterRow1.X, row1NextY));
+
         UiTheme.CardSeparator();
 
         // Row 2: Rotation dropdown on left, Mount delay checkbox (+ seconds) on right.
@@ -314,7 +350,7 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(UiTheme.Muted, "循环");
         ImGui.SameLine(0, 6f);
-        var comboWidth = Math.Min(195f, Math.Max(130f, ImGui.GetContentRegionAvail().X * 0.42f));
+        var comboWidth = Math.Min(195f, Math.Max(130f, UiTheme.CardContentWidth() * 0.42f));
         ImGui.SetNextItemWidth(comboWidth);
         var rotation = (int)config.Rotation;
         if (ImGui.Combo("##循环插件", ref rotation, CombatRotationSession.Names, CombatRotationSession.Names.Length))
@@ -326,7 +362,9 @@ public sealed partial class MainWindow : Window, IDisposable
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && combatAvail.Length > 0)
             ImGui.SetTooltip(combatAvail);
 
-        var delayRightW = CheckboxWidth("首怪延迟下骑") + (config.DelayEnable ? 98f : 0f);
+        var delayRightW = CheckboxWidth("首怪延迟下骑") + (config.DelayEnable
+            ? 6f + 68f + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize("秒").X + 2f
+            : 0f);
         UiTheme.SameLineRightAligned(delayRightW);
         if (ImGui.Checkbox("首怪延迟下骑", ref config.DelayEnable)) config.Save();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -338,7 +376,7 @@ public sealed partial class MainWindow : Window, IDisposable
             if (ImGui.InputInt("秒##DelaySec", ref config.DelayTime))
             {
                 config.DelayTime = Math.Clamp(config.DelayTime, 0, 120);
-                config.Save();
+                MarkConfigDirty();
             }
         }
         ImGui.EndDisabled();
@@ -364,14 +402,13 @@ public sealed partial class MainWindow : Window, IDisposable
         var spec = FarmGateSpecs.All[farm];
         var choices = config.Selections[farm];
         var isActiveRow = running && !controller.ShowingBRank && selectedFarm == farm;
-        var isRuby = farm == 0;
 
         var availW = Math.Max(320f, ImGui.GetContentRegionAvail().X);
         var pos = ImGui.GetCursorScreenPos();
-        const float padX = 8f;
-        const float padY = 6f;
-        const float tpW = 46f;
-        const float startW = 54f;
+        const float padX = 12f;
+        const float padY = 7f;
+        const float tpW = 48f;
+        const float startW = 58f;
         const float actionAreaW = tpW + 6f + startW;
         var dl = ImGui.GetWindowDrawList();
 
@@ -383,35 +420,38 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.BeginGroup();
 
         var frameH = ImGui.GetFrameHeight();
-        var rightActionsScreenX = pos.X + availW - padX - actionAreaW;
+        var rightActionsScreenX = pos.X + availW - 10f - actionAreaW;
         var leftLimitScreenX = rightActionsScreenX - 10f;
 
-        // Expansion badge
+        // Expansion badge (unified quiet slate style across all 7 rows; green only when active)
         var expTextSz = ImGui.CalcTextSize(spec.Expansion);
         var expH = ImGui.GetTextLineHeight() + 4f;
         var expW = Math.Max(34f, expTextSz.X + 12f);
         var expPos = ImGui.GetCursorScreenPos();
         expPos.Y += MathF.Max(0f, (frameH - expH) * 0.5f);
-        var expBgU32 = isActiveRow ? UiTheme.ExpOpenBgU32 : isRuby ? UiTheme.ExpRubyBgU32 : UiTheme.ExpIdleBgU32;
-        dl.AddRectFilled(expPos, new Vector2(expPos.X + expW, expPos.Y + expH), expBgU32, 4f);
-        dl.AddText(new Vector2(expPos.X + (expW - expTextSz.X) * 0.5f, expPos.Y + (expH - expTextSz.Y) * 0.5f), UiTheme.WhiteU32, spec.Expansion);
+        var expEnd = new Vector2(expPos.X + expW, expPos.Y + expH);
+        dl.AddRectFilled(expPos, expEnd, isActiveRow ? UiTheme.ExpOpenBgU32 : UiTheme.ExpIdleBgU32, 4f);
+        if (!isActiveRow) dl.AddRect(expPos, expEnd, UiTheme.ExpIdleBorderU32, 4f, ImDrawFlags.None, 1f);
+        dl.AddText(new Vector2(expPos.X + (expW - expTextSz.X) * 0.5f, expPos.Y + (expH - expTextSz.Y) * 0.5f),
+            isActiveRow ? UiTheme.WhiteU32 : UiTheme.ExpIdleFgU32, spec.Expansion);
         ImGui.Dummy(new Vector2(expW, frameH));
 
         // S-rank name + territory name
-        ImGui.SameLine(0, 7f);
+        ImGui.SameLine(0, 8f);
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(isActiveRow ? UiTheme.Success : UiTheme.TextBright, spec.ChineseName);
-        ImGui.SameLine(0, 5f);
+        ImGui.SameLine(0, 6f);
         ImGui.TextColored(UiTheme.Muted, spec.TerritoryName);
 
         // Vertical hairline divider
-        ImGui.SameLine(0, 8f);
+        ImGui.SameLine(0, 10f);
         var divPos = ImGui.GetCursorScreenPos();
-        dl.AddLine(new Vector2(divPos.X, divPos.Y + 4f), new Vector2(divPos.X, divPos.Y + frameH - 4f), UiTheme.CardBorderU32, 1f);
+        dl.AddLine(new Vector2(divPos.X, divPos.Y + 5f), new Vector2(divPos.X, divPos.Y + frameH - 5f), UiTheme.DividerSubtleU32, 1f);
         ImGui.Dummy(new Vector2(1f, frameH));
 
         // Trigger mob checkboxes (wraps cleanly before the right action buttons on narrow windows)
         ImGui.BeginDisabled(running);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
         var hasSelected = farm == 6;
         if (farm != 6)
         {
@@ -433,6 +473,7 @@ public sealed partial class MainWindow : Window, IDisposable
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(UiTheme.Muted, fixedLabel);
         }
+        ImGui.PopStyleVar();
         ImGui.EndDisabled();
 
         ImGui.EndGroup();
@@ -486,10 +527,18 @@ public sealed partial class MainWindow : Window, IDisposable
         ImGui.PopID();
 
         dl.ChannelsSetCurrent(0);
-        var bgU32 = isActiveRow ? UiTheme.FarmStripActiveBgU32 : isRuby ? UiTheme.FarmStripRubyBgU32 : UiTheme.FarmStripBgU32;
-        var borderU32 = isActiveRow ? UiTheme.FarmStripActiveBorderU32 : isRuby ? UiTheme.FarmStripRubyBorderU32 : UiTheme.FarmStripBorderU32;
+        var rowHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem) &&
+                         ImGui.IsMouseHoveringRect(pos, rowEnd, true);
+        var bgU32 = isActiveRow
+            ? UiTheme.FarmStripActiveBgU32
+            : rowHovered ? UiTheme.FarmStripHoverBgU32 : UiTheme.FarmStripBgU32;
+        var borderU32 = isActiveRow
+            ? UiTheme.FarmStripActiveBorderU32
+            : rowHovered ? UiTheme.FarmStripHoverBorderU32 : UiTheme.FarmStripBorderU32;
         dl.AddRectFilled(pos, rowEnd, bgU32, 6f);
         dl.AddRect(pos, rowEnd, borderU32, 6f, ImDrawFlags.None, 1f);
+        if (isActiveRow)
+            dl.AddRectFilled(new Vector2(pos.X, pos.Y + 6f), new Vector2(pos.X + 3f, rowEnd.Y - 6f), UiTheme.FarmStripAccentBarU32, 1.5f);
         dl.ChannelsMerge();
     }
 
@@ -551,11 +600,11 @@ public sealed partial class MainWindow : Window, IDisposable
     }
 
     private static float CheckboxWidth(string label) =>
-        ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(label).X;
+        ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(label).X + 2f;
 
     private static void SameLineIfFits(float width)
     {
-        var right = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+        var right = UiTheme.CardContentRightScreenX(10f);
         if (ImGui.GetItemRectMax().X + ImGui.GetStyle().ItemSpacing.X + width <= right)
             ImGui.SameLine();
     }

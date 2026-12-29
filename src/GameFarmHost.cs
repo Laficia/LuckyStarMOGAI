@@ -17,8 +17,23 @@ internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
     private readonly List<FarmMob> tickMobs = [];
     private bool mobsLoaded;
     private bool contextLoaded;
+    private int tickScopeDepth;
     private FarmContext cachedContext;
     private readonly Func<IReadOnlyList<FarmMob>> mobsGetter;
+
+    public readonly struct TickScope(GameFarmHost host) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (host.tickScopeDepth <= 0) return;
+            host.tickScopeDepth--;
+            if (host.tickScopeDepth == 0)
+            {
+                host.mobsLoaded = false;
+                host.contextLoaded = false;
+            }
+        }
+    }
 
     // Optional single-pass S-rank detection during B-rank CollectHuntSightings scan.
     private Dictionary<uint, string>? bRankSRankFilter;
@@ -42,10 +57,15 @@ internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
         mobsGetter = () => Mobs;
     }
 
-    public void BeginTick()
+    public TickScope BeginTickScope()
     {
-        mobsLoaded = false;
-        contextLoaded = false;
+        if (tickScopeDepth == 0)
+        {
+            mobsLoaded = false;
+            contextLoaded = false;
+        }
+        tickScopeDepth++;
+        return new TickScope(this);
     }
 
     public void ArmBRankSRankScan(Dictionary<uint, string>? filter, HashSet<ulong>? alerted)
@@ -92,18 +112,22 @@ internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
     {
         get
         {
-            if (contextLoaded) return cachedContext;
+            if (tickScopeDepth > 0 && contextLoaded) return cachedContext;
             var p = Svc.Objects.LocalPlayer;
             var loading = Svc.Condition[ConditionFlag.BetweenAreas] || Svc.Condition[ConditionFlag.BetweenAreas51] ||
                 Svc.GameGui.GetAddonByName("NowLoading", 1).IsVisible || Svc.GameGui.GetAddonByName("FadeMiddle", 1).IsVisible || Svc.GameGui.GetAddonByName("FadeBack", 1).IsVisible;
             var ready = Svc.ClientState.IsLoggedIn && p != null && !loading;
-            cachedContext = new(ready, new(p?.CurrentWorld.RowId ?? 0, Svc.ClientState.TerritoryType, UIState.Instance()->PublicInstance.InstanceId),
+            var snapshot = new FarmContext(ready, new(p?.CurrentWorld.RowId ?? 0, Svc.ClientState.TerritoryType, UIState.Instance()->PublicInstance.InstanceId),
                 p?.Position ?? Vector3.Zero, p?.CurrentHp == 0,
                 Svc.Condition[ConditionFlag.OccupiedInCutSceneEvent] || Svc.Condition[ConditionFlag.WatchingCutscene78],
                 Svc.Condition[ConditionFlag.InCombat], Svc.Condition[ConditionFlag.Mounted], Svc.Condition[ConditionFlag.InFlight],
                 Svc.Condition[ConditionFlag.Diving], loading, Svc.ClientState.IsLoggedIn, p?.IsCasting ?? false);
-            contextLoaded = true;
-            return cachedContext;
+            if (tickScopeDepth > 0)
+            {
+                cachedContext = snapshot;
+                contextLoaded = true;
+            }
+            return snapshot;
         }
     }
 
@@ -111,7 +135,7 @@ internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
     {
         get
         {
-            if (mobsLoaded) return tickMobs;
+            if (tickScopeDepth > 0 && mobsLoaded) return tickMobs;
             tickMobs.Clear();
             foreach (var obj in Svc.Objects)
             {
@@ -120,7 +144,7 @@ internal sealed unsafe partial class GameFarmHost : IBRankHost, IDisposable
                 if (nameId != 0)
                     tickMobs.Add(new(b.GameObjectId, nameId, b.Position, b.CurrentHp, b.MaxHp, b.HitboxRadius));
             }
-            mobsLoaded = true;
+            if (tickScopeDepth > 0) mobsLoaded = true;
             return tickMobs;
         }
     }

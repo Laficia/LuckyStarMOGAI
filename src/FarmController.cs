@@ -33,8 +33,15 @@ public sealed unsafe class FarmController : IDisposable
     public Func<string?>? ExternalBlockReasonProvider { get; set; }
     private sealed record RecoveryPlan(FarmProfile Profile, Vector3[] Points, FarmScope Scope, int FarmIndex);
     private sealed record BRankRecoveryPlan(BRankMap Map, Dictionary<uint, int> Goals, Dictionary<uint, int> Kills, FarmScope Scope);
+    private sealed record PendingNavFarm(RecoveryPlan Plan, FarmCheckpoint? Checkpoint, bool Resuming, long StartedAt);
+    private sealed record PendingNavBRank(BRankMap Map, Dictionary<uint, int> Goals, Dictionary<uint, int>? RestoredKills, bool Resuming, long StartedAt);
+    private const long PendingNavTimeoutMs = 180_000;
     private RecoveryPlan? recoveryPlan;
     private BRankRecoveryPlan? bRankRecoveryPlan;
+    private PendingNavFarm? pendingNavFarm;
+    private PendingNavBRank? pendingNavBRank;
+    private string pendingNavState = "";
+    private long nextPendingNavTick;
     private FarmDeathRecovery? recovery;
     private FarmCheckpoint? recoveryCheckpoint;
     private readonly FarmProgress legacyProgress = new();
@@ -58,7 +65,8 @@ public sealed unsafe class FarmController : IDisposable
     private long? sessionStartedAt;
     private TimeSpan? lastSessionDuration;
     private static readonly Dictionary<uint,int> NoLegacyDeaths = [];
-    public bool IsRunning => recovery != null || Session.Running || Ruby.Running || Legacy.IsRunning || BRank.Running;
+    public bool IsWaitingNavigation => pendingNavFarm != null || pendingNavBRank != null;
+    public bool IsRunning => recovery != null || IsWaitingNavigation || Session.Running || Ruby.Running || Legacy.IsRunning || BRank.Running;
     public bool IsTraveling => travel.IsActive || pendingAutoStartFarmIndex >= 0;
     public TravelRequest? ActiveTravel => travel.CurrentRequest;
     public string TravelState => pendingAutoStartFarmIndex >= 0
@@ -85,6 +93,7 @@ public sealed unsafe class FarmController : IDisposable
         get
         {
             if (IsTraveling) return TravelState;
+            if (IsWaitingNavigation) return CleanupFailed ? $"{pendingNavState}；{cleanupError}" : pendingNavState;
             var state = recovery?.State ?? (ShowingBRank ? BRank.State : !legacyMode ? Ruby.State :
                 legacyStatus.Length > 0 ? legacyStatus : Legacy.State);
             return CleanupFailed ? $"{state}；{cleanupError}" : state;
@@ -103,7 +112,9 @@ public sealed unsafe class FarmController : IDisposable
             return string.Join(" · ", BRank.Selected.Select(m => $"{m.Label} {BRank.Kills.GetValueOrDefault(m.NameId)}/{BRank.GoalFor(m.NameId)}"));
         if (!ShowingBRank && ActiveProfile is { } active && active.Names.Length > 0)
         {
-            var fallbackGoal = FarmProfiles.KillGoal(Plugin.Configuration.SelectedFarm);
+            var fallbackGoal = recoveryPlan is { } rp
+                ? FarmProfiles.KillGoal(rp.FarmIndex)
+                : FarmProfiles.KillGoal(Plugin.Configuration.SelectedFarm);
             return string.Join(" · ", active.Names.Select(n =>
                 $"{MobName(n)} {Deaths.GetValueOrDefault(n)}/{(active.Goals != null && active.Goals.TryGetValue(n, out var g) ? g : fallbackGoal)}"));
         }
@@ -254,7 +265,7 @@ public sealed unsafe class FarmController : IDisposable
             return;
         }
 
-        host.BeginTick();
+        using var _ = host.BeginTickScope();
         var c = host.Context;
         if (!c.LoggedIn || c.Dead)
         {
@@ -350,6 +361,7 @@ public sealed unsafe class FarmController : IDisposable
     public void Stop(string reason = "已停止")
     {
         if (IsTraveling) CancelTravel("已停止自动前往");
+        ClearPendingNavigation();
         if (ShowingBRank)
         {
             recovery = null;
@@ -401,9 +413,87 @@ public sealed unsafe class FarmController : IDisposable
         var plan=new RecoveryPlan(profile,points.ToArray(),context.Scope,Plugin.Configuration.SelectedFarm);
         return StartFarm(plan,checkpoint,false);
     }
-    private bool StartFarm(RecoveryPlan plan,FarmCheckpoint? checkpoint,bool resuming)
+    private void ClearPendingNavigation()
     {
+        pendingNavFarm = null;
+        pendingNavBRank = null;
+        pendingNavState = "";
+        nextPendingNavTick = 0;
+    }
+
+    private string BuildPendingNavState(bool forBRank)
+    {
+        var nav = host.GetNavigationStatus();
+        if (!nav.Ready)
+        {
+            if (nav.BuildProgress is { } pct)
+                return $"等待 {host.NavigationEngineName} 网格就绪（{Math.Clamp((int)Math.Round(pct * 100f), 0, 99)}%）...";
+            return $"等待 {host.NavigationEngineName} 网格就绪...";
+        }
+        if (!nav.MovementAllowed)
+            return $"等待 {host.NavigationEngineName} 允许移动...";
+        if (forBRank && nav.Busy)
+            return $"等待 {host.NavigationEngineName} 结束当前移动...";
+        return $"等待角色与 {host.NavigationEngineName} 就绪...";
+    }
+
+    private void TickPendingNavigation(long now)
+    {
+        if (now < nextPendingNavTick) return;
+        nextPendingNavTick = now + 200;
+        using var _ = host.BeginTickScope();
+        var c = host.Context;
+        if (!c.LoggedIn && !c.Loading)
+        {
+            Stop("已登出，已取消等待寻路就绪");
+            return;
+        }
+        if (c.Ready && c.Dead)
+        {
+            Stop("角色已死亡，已取消等待寻路就绪");
+            return;
+        }
+        var startedAt = pendingNavFarm?.StartedAt ?? pendingNavBRank?.StartedAt ?? now;
+        if (now - startedAt >= PendingNavTimeoutMs)
+        {
+            Stop($"等待 {host.NavigationEngineName} 网格就绪超时，已停止");
+            Notify(State, sound: true);
+            return;
+        }
+        var expectedTerritory = pendingNavFarm?.Plan.Profile.Territory ?? pendingNavBRank?.Map.Territory ?? 0;
+        if (c.Ready && !c.Loading && expectedTerritory != 0 && c.Scope.Territory != expectedTerritory)
+        {
+            Stop("当前地图已变化，已取消等待寻路就绪");
+            return;
+        }
+
+        var forBRank = pendingNavBRank != null;
+        pendingNavState = BuildPendingNavState(forBRank);
+        if (!c.Ready || c.Loading || c.Busy) return;
+        if (!host.NavigationReady || !host.MovementAllowed || (forBRank && host.NavigationBusy)) return;
+
+        if (pendingNavFarm is { } farmPending)
+        {
+            ClearPendingNavigation();
+            if (StartFarm(farmPending.Plan, farmPending.Checkpoint, farmPending.Resuming, farmPending.StartedAt))
+                Notify($"{host.NavigationEngineName} 已就绪，开始农怪：{farmPending.Plan.Profile.Name}", sound: false);
+            else
+                Notify("无法开始农怪：" + State, sound: true);
+            return;
+        }
+        if (pendingNavBRank is { } bRankPending)
+        {
+            ClearPendingNavigation();
+            if (!StartBRank(bRankPending.Map, bRankPending.Goals, bRankPending.RestoredKills, bRankPending.Resuming, bRankPending.StartedAt))
+                Notify(State, sound: true);
+        }
+    }
+
+    private bool StartFarm(RecoveryPlan plan,FarmCheckpoint? checkpoint,bool resuming,long? pendingStartedAt=null)
+    {
+        using var _ = host.BeginTickScope();
         ShowingBRank=false;
+        ClearPendingNavigation();
         var profile=plan.Profile;
         recoveryPlan=null;
         legacyMode = !profile.Ground;
@@ -421,10 +511,28 @@ public sealed unsafe class FarmController : IDisposable
             Stop("未检测到可用的寻路插件，请安装并启用 Navex 或国服 vnavmesh");
             return false;
         }
+        var currentContext = host.Context;
         if (!host.NavigationReady || !host.MovementAllowed)
         {
-            Stop($"请等待 {host.NavigationEngineName} 网格就绪并允许移动");
-            return false;
+            if (currentContext.Ready && !currentContext.Loading && currentContext.Scope.Territory != profile.Territory)
+            {
+                Stop("S怪检测未能确认服务器／地图：无法确认农怪服务器与地图，请在对应地图加载完成后开始");
+                return false;
+            }
+            if (!legacyMode || Plugin.Configuration.Rotation != RotationProvider.AE)
+            {
+                var earlyCombatErr = CombatAvailability;
+                if (earlyCombatErr.Length > 0)
+                {
+                    Stop("启动失败：" + earlyCombatErr);
+                    return false;
+                }
+            }
+            ActiveProfile = profile;
+            pendingNavFarm = new(plan, checkpoint, resuming, pendingStartedAt ?? Environment.TickCount64);
+            pendingNavState = BuildPendingNavState(forBRank: false);
+            nextPendingNavTick = Environment.TickCount64 + 200;
+            return true;
         }
         try{if(!resuming)sSpawn.Arm(profile,host.Context);}
         catch(Exception ex){Stop("S怪检测未能确认服务器／地图："+ex.Message);return false;}
@@ -447,13 +555,17 @@ public sealed unsafe class FarmController : IDisposable
                 if (!resuming) legacyProgress.Reset(legacyProfile);
                 ActiveProfile = legacyProfile;
                 var useAe = Plugin.Configuration.Rotation == RotationProvider.AE;
-                if (useAe) Legacy.SetRotationCallbacks(null, null);
+                if (useAe) Legacy.SetRotationCallbacks(null, () => EnsureLegacyTargetSelected(profile.Names));
                 else
                 {
                     host.Rotation.Begin(Plugin.Configuration.Rotation,Plugin.Configuration.AllowRotationStart);
                     Legacy.SetRotationCallbacks(host.Rotation.SetCombat, () => FocusLegacyTarget(profile.Names));
                 }
-                Legacy.Start(plan.Points.Select(p => (p.X, p.Y, p.Z)).ToList(), useAe ? null : profile.Names);
+                var selectedFlags = plan.FarmIndex is >= 0 and < 7
+                    ? FarmProfiles.NameIds[plan.FarmIndex].Select(profile.Names.Contains).ToArray()
+                    : [];
+                var pointTypes = selectedFlags.Length > 0 ? FarmProfiles.PresetTypes(plan.FarmIndex, selectedFlags) : null;
+                Legacy.Start(plan.Points.Select(p => (p.X, p.Y, p.Z)).ToList(), profile.Names, pointTypes);
                 recoveryPlan=plan;
                 if(!resuming) { RecordSessionStart(); CheckDurability(Environment.TickCount64, force: true); }
                 return true;
@@ -467,7 +579,6 @@ public sealed unsafe class FarmController : IDisposable
         ActiveProfile=profile;
         try
         {
-            host.BeginTick();
             if(checkpoint!=null && (checkpoint.Scope.Territory!=profile.Territory || !checkpoint.Matches(host.Context.Scope,Plugin.Configuration.SelectedFarm,profile.Names,DateTimeOffset.UtcNow)))
                 throw new InvalidOperationException("进度记录已过期，或服务器、地图、分线、农怪项目已变化");
             var error=CombatAvailability;if(error.Length>0)throw new InvalidOperationException(error);
@@ -487,15 +598,17 @@ public sealed unsafe class FarmController : IDisposable
         foreach (var id in names) goals[id] = killGoal;
         return StartBRank(map, goals);
     }
-    internal bool StartBRank(BRankMap map, IReadOnlyDictionary<uint, int> markGoals, IReadOnlyDictionary<uint, int>? restoredKills = null, bool resuming = false)
+    internal bool StartBRank(BRankMap map, IReadOnlyDictionary<uint, int> markGoals, IReadOnlyDictionary<uint, int>? restoredKills = null, bool resuming = false, long? pendingStartedAt = null)
     {
         if (IsRunning || IsTraveling) return false;
+        using var _ = host.BeginTickScope();
         if (RejectIfExternallyBlocked(out var blockReason, notify: false))
         {
             StopBRank(blockReason);
             return false;
         }
         ShowingBRank = true;
+        ClearPendingNavigation();
         ActiveProfile = null;
         cleanupError = "";
         if (!resuming)
@@ -520,8 +633,23 @@ public sealed unsafe class FarmController : IDisposable
                 StopBRank("无法开始 B 级狩猎：" + combatError);
                 return false;
             }
+            if (!host.NavigationReady || !host.MovementAllowed || host.NavigationBusy)
+            {
+                var currentContext = host.Context;
+                if (currentContext.Ready && !currentContext.Loading &&
+                    (currentContext.Dead || currentContext.Scope.World == 0 || currentContext.Scope.Territory != map.Territory))
+                {
+                    StopBRank("无法开始 B 级狩猎：请在目标地图内、角色存活且加载完成后开始");
+                    return false;
+                }
+                pendingNavBRank = new(map, new Dictionary<uint, int>(markGoals), restoredKills != null ? new Dictionary<uint, int>(restoredKills) : null, resuming, pendingStartedAt ?? Environment.TickCount64);
+                pendingNavState = BuildPendingNavState(forBRank: true);
+                nextPendingNavTick = Environment.TickCount64 + 200;
+                return true;
+            }
             if (!BRank.Start(map, markGoals, restoredKills))
             {
+                ShowingBRank = false;
                 host.UnlockNavigation();
                 return false;
             }
@@ -567,7 +695,7 @@ public sealed unsafe class FarmController : IDisposable
         nextUpdate = now + 100;
         try
         {
-            host.BeginTick();
+            using var _ = host.BeginTickScope();
             var context = host.Context;
             if (Plugin.Configuration.BRankDeathRecovery && bRankRecoveryPlan is { } plan &&
                 FarmDeathRecovery.CanBegin(context, plan.Scope))
@@ -672,7 +800,7 @@ public sealed unsafe class FarmController : IDisposable
     }
     public List<Vector3> RubyPoints(uint[] names)
     {
-        host.BeginTick();
+        using var _ = host.BeginTickScope();
         var c = host.Context;
         return host.Mobs.Where(m => names.Contains(m.NameId) && m.Hp > 0 && FarmSession.Finite(m.Position) &&
             Vector3.Distance(m.Position, c.Position) <= 120 && Math.Abs(m.Position.Y - c.Position.Y) <= 18)
@@ -700,7 +828,7 @@ public sealed unsafe class FarmController : IDisposable
             if (now >= nextTravelTick)
             {
                 nextTravelTick = now + 200;
-                host.BeginTick();
+                using var _ = host.BeginTickScope();
                 try
                 {
                     var req = travel.CurrentRequest;
@@ -738,9 +866,10 @@ public sealed unsafe class FarmController : IDisposable
             }
             return;
         }
+        if (IsWaitingNavigation) { TickPendingNavigation(Environment.TickCount64); return; }
         if (BRank.Running) { TickBRank(Environment.TickCount64); return; }
         if (!IsRunning) return;
-        host.BeginTick();
+        using var frameTick = host.BeginTickScope();
         if (recovery is { } activeBRankRecovery && bRankRecoveryPlan is { } pendingBRankPlan && ShowingBRank)
         {
             TickBRankRecovery(activeBRankRecovery, pendingBRankPlan, host.Context);
@@ -917,7 +1046,9 @@ public sealed unsafe class FarmController : IDisposable
             }
             recovery = null;
             if (StartBRank(plan.Map, plan.Goals, plan.Kills, resuming: true))
-                Notify("已复活并返回原地图，保留进度继续 B 级狩猎", sound: false);
+                Notify(IsWaitingNavigation
+                    ? $"已复活并返回原地图，等待 {host.NavigationEngineName} 网格就绪后自动继续 B 级狩猎"
+                    : "已复活并返回原地图，保留进度继续 B 级狩猎", sound: false);
             else
                 Notify("死亡恢复后无法继续 B 级狩猎：" + State, sound: true);
         }
@@ -949,7 +1080,10 @@ public sealed unsafe class FarmController : IDisposable
             recovery=null;
             var checkpoint=recoveryCheckpoint;
             recoveryCheckpoint=null;
-            if(StartFarm(plan,checkpoint,true))Notify("已复活并返回原农怪地图，继续农怪");
+            if(StartFarm(plan,checkpoint,true))
+                Notify(IsWaitingNavigation
+                    ? $"已复活并返回原农怪地图，等待 {host.NavigationEngineName} 网格就绪后自动继续农怪"
+                    : "已复活并返回原农怪地图，继续农怪");
             else Notify("死亡恢复后无法继续农怪："+State);
         }
         catch(Exception ex)
@@ -975,6 +1109,37 @@ public sealed unsafe class FarmController : IDisposable
     private ulong SelectedTargetId() =>
         recoveryPlan is { } plan && Svc.Targets.Target is IBattleChara target && plan.Profile.Names.Contains(target.NameId)
             ? target.GameObjectId : 0;
+
+    // Without touching AE commands, auto-attacks or combat rotation, select the nearest valid trigger mob
+    // whenever no living targetable trigger mob is currently targeted (never overrides an in-combat target).
+    private void EnsureLegacyTargetSelected(uint[] names)
+    {
+        if (Svc.Objects.LocalPlayer is not { } player) return;
+        var position = player.Position;
+        var current = Svc.Targets.Target;
+        if (current is IBattleChara currentBattle &&
+            currentBattle.CurrentHp > 0 &&
+            currentBattle.IsTargetable &&
+            Vector3.DistanceSquared(position, currentBattle.Position) <= 25f * 25f &&
+            (names.Contains(currentBattle.NameId) || Svc.Condition[ConditionFlag.InCombat]))
+            return;
+
+        var nearest = 25f * 25f;
+        IBattleChara? best = null;
+        foreach (var mob in host.Mobs)
+        {
+            if (mob.Hp == 0 || !names.Contains(mob.NameId)) continue;
+            var distance = Vector3.DistanceSquared(position, mob.Position);
+            if (!(distance <= nearest)) continue;
+            if (Svc.Objects.SearchById(mob.Id) is not IBattleChara candidate ||
+                candidate.CurrentHp == 0 || !candidate.IsTargetable)
+                continue;
+            nearest = distance;
+            best = candidate;
+        }
+        if (best != null && current?.GameObjectId != best.GameObjectId)
+            Svc.Targets.Target = best;
+    }
 
     private void FocusLegacyTarget(uint[] names)
     {

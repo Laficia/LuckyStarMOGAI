@@ -17,8 +17,10 @@ public sealed partial class MainWindow
             UiTheme.SectionTitle("实时诊断");
             UiTheme.CardSeparator();
             ImGui.TextUnformatted($"角色坐标：{player?.Position}");
-            if (ImGui.Button("复制坐标"))
-                ImGui.SetClipboardText($"({player?.Position.X}f,{player?.Position.Y}f,{player?.Position.Z}f),");
+            ImGui.BeginDisabled(player == null);
+            if (ImGui.Button("复制坐标") && player != null)
+                ImGui.SetClipboardText($"({player.Position.X}f,{player.Position.Y}f,{player.Position.Z}f),");
+            ImGui.EndDisabled();
             ImGui.SameLine();
             if (ImGui.Button("复制状态 JSON"))
                 ImGui.SetClipboardText(controller.StatusJson());

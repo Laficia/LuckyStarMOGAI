@@ -37,6 +37,7 @@ public sealed class FarmGateClient : IDisposable
     private readonly CancellationTokenSource cts = new();
     private readonly object sync = new();
 
+    private Task? activeTask;
     private FarmGateCacheData? cache;
     private int cacheVersion;
     private string? cachedBearCsrf;
@@ -47,7 +48,7 @@ public sealed class FarmGateClient : IDisposable
 
     public static string BuildUserAgent(string? fallbackVersion = null)
     {
-        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? fallbackVersion ?? "0.0.0.22";
+        var version = typeof(FarmGateClient).Assembly.GetName().Version?.ToString() ?? fallbackVersion ?? "0.0.0.23";
         return $"LuckyStarMOGAI/{version} (+{RepoUrl})";
     }
 
@@ -73,6 +74,13 @@ public sealed class FarmGateClient : IDisposable
     {
         try { cts.Cancel(); }
         catch { }
+        Task? pending;
+        lock (sync) pending = activeTask;
+        if (pending != null)
+        {
+            try { pending.Wait(1500); }
+            catch { }
+        }
         http.Dispose();
         cts.Dispose();
     }
@@ -161,9 +169,9 @@ public sealed class FarmGateClient : IDisposable
                 ? $"正在从熊站公开源单次拉取「{scopeLabel}」（{worlds.Length} 服 · 仅保留 7 只农怪 S 怪）..."
                 : "正在从备用雀巢公开源拉取全服农怪 S 怪进闸数据...";
             policy.RecordAttempt(now);
+            activeTask = Task.Run(() => RefreshAsync(scopeLabel, worlds, cts.Token));
         }
 
-        _ = Task.Run(() => RefreshAsync(scopeLabel, worlds, cts.Token));
         feedback = "已开始刷新";
         return true;
     }
@@ -236,6 +244,10 @@ public sealed class FarmGateClient : IDisposable
         {
             lock (sync) isRefreshing = false;
         }
+        catch (ObjectDisposedException)
+        {
+            lock (sync) isRefreshing = false;
+        }
         catch (Exception ex)
         {
             Svc.Log.Warning(ex, "LuckyStarMOGAI 进闸数据刷新异常");
@@ -272,9 +284,9 @@ public sealed class FarmGateClient : IDisposable
 
                 using var apiResp = await http.SendAsync(apiReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 var apiRetry = ParseRetryAfter(apiResp);
-                if (apiResp.StatusCode == HttpStatusCode.Forbidden && attempt == 0)
+                if (apiResp.StatusCode == HttpStatusCode.Forbidden && attempt == 0 && await LooksLikeCsrfFailureAsync(apiResp, ct).ConfigureAwait(false))
                 {
-                    // Cached anonymous CSRF expired; refresh once and retry.
+                    // Cached anonymous CSRF expired; refresh once and retry (skip blind retry on WAF/IP 403 blocks).
                     cachedBearCsrf = null;
                     continue;
                 }
@@ -331,6 +343,31 @@ public sealed class FarmGateClient : IDisposable
         catch (HttpRequestException ex)
         {
             return (null, ex.Message, null);
+        }
+    }
+
+    private static async Task<bool> LooksLikeCsrfFailureAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        var media = resp.Content.Headers.ContentType?.MediaType;
+        if (media == null || (!media.Contains("html", StringComparison.OrdinalIgnoreCase) && !media.Contains("text", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        try
+        {
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var buf = new byte[8192];
+            var total = 0;
+            while (total < buf.Length)
+            {
+                var read = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct).ConfigureAwait(false);
+                if (read <= 0) break;
+                total += read;
+            }
+            var snippet = Encoding.UTF8.GetString(buf, 0, total);
+            return snippet.Contains("csrf", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 

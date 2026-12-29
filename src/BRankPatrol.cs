@@ -356,13 +356,19 @@ internal sealed class BRankPatrol(IBRankHost host)
         direction = direction.LengthSquared() < 0.01f ? Vector2.UnitX : Vector2.Normalize(direction);
         var perpendicular = new Vector2(-direction.Y, direction.X);
         var offset = Math.Clamp(range * .6f, 1.5f, 6);
-        foreach (var side in new[] { direction, perpendicular, -perpendicular, -direction, Vector2.Zero })
+        foreach (var radius in new[] { offset, offset * 0.5f })
         {
-            var candidate = mob.Position + new Vector3(side.X, 0, side.Y) * offset;
-            if (host.GroundPoint(candidate) is { } floor && FarmSession.Finite(floor) &&
-                Math.Abs(floor.Y - mob.Position.Y) < 5 && Vector3.Distance(floor, mob.Position) < range + 2)
-                return floor + Vector3.UnitY * .8f;
+            foreach (var side in new[] { direction, perpendicular, -perpendicular, -direction })
+            {
+                var candidate = mob.Position + new Vector3(side.X, 0, side.Y) * radius;
+                if (host.GroundPoint(candidate) is { } floor && FarmSession.Finite(floor) &&
+                    Math.Abs(floor.Y - mob.Position.Y) < 5 && Vector3.Distance(floor, mob.Position) < range + 2)
+                    return floor + Vector3.UnitY * .8f;
+            }
         }
+        if (host.GroundPoint(mob.Position) is { } center && FarmSession.Finite(center) &&
+            Math.Abs(center.Y - mob.Position.Y) < 5 && Vector3.Distance(center, mob.Position) < range + 2)
+            return center + Vector3.UnitY * .8f;
         return null;
     }
 

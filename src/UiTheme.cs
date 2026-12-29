@@ -7,21 +7,22 @@ namespace LuckyStar;
 
 internal static class UiTheme
 {
-    public static readonly Vector4 Accent = new(0.29f, 0.66f, 1.00f, 1.00f);
-    public static readonly Vector4 AccentHover = new(0.39f, 0.73f, 1.00f, 1.00f);
-    public static readonly Vector4 AccentActive = new(0.22f, 0.56f, 0.92f, 1.00f);
-    public static readonly Vector4 Success = new(0.30f, 0.85f, 0.55f, 1.00f);
-    public static readonly Vector4 Warning = new(0.96f, 0.73f, 0.26f, 1.00f);
-    public static readonly Vector4 Danger = new(0.91f, 0.35f, 0.35f, 1.00f);
-    public static readonly Vector4 DangerHover = new(0.96f, 0.44f, 0.44f, 1.00f);
-    public static readonly Vector4 DangerActive = new(0.80f, 0.27f, 0.27f, 1.00f);
-    public static readonly Vector4 Muted = new(0.64f, 0.69f, 0.77f, 1.00f);
-    public static readonly Vector4 TextBright = new(0.95f, 0.96f, 0.99f, 1.00f);
-    public static readonly Vector4 ForcedOpen = new(0.92f, 0.56f, 0.16f, 1.00f);
-    public static readonly Vector4 HighProgressGold = new(0.86f, 0.71f, 0.28f, 1.00f);
-    public static readonly Vector4 MidProgressGreen = new(0.24f, 0.78f, 0.46f, 1.00f);
+    // Restrained, RankAS-inspired charcoal palette: low-saturation accent, crisp contrast, quiet surfaces.
+    public static readonly Vector4 Accent = new(0.45f, 0.67f, 0.93f, 1.00f);
+    public static readonly Vector4 AccentHover = new(0.55f, 0.74f, 0.96f, 1.00f);
+    public static readonly Vector4 AccentActive = new(0.36f, 0.57f, 0.84f, 1.00f);
+    public static readonly Vector4 Success = new(0.34f, 0.78f, 0.54f, 1.00f);
+    public static readonly Vector4 Warning = new(0.90f, 0.71f, 0.32f, 1.00f);
+    public static readonly Vector4 Danger = new(0.84f, 0.38f, 0.38f, 1.00f);
+    public static readonly Vector4 DangerHover = new(0.90f, 0.46f, 0.46f, 1.00f);
+    public static readonly Vector4 DangerActive = new(0.74f, 0.30f, 0.30f, 1.00f);
+    public static readonly Vector4 Muted = new(0.58f, 0.62f, 0.69f, 1.00f);
+    public static readonly Vector4 TextBright = new(0.92f, 0.94f, 0.97f, 1.00f);
+    public static readonly Vector4 ForcedOpen = new(0.88f, 0.56f, 0.22f, 1.00f);
+    public static readonly Vector4 HighProgressGold = new(0.84f, 0.70f, 0.34f, 1.00f);
+    public static readonly Vector4 MidProgressGreen = new(0.28f, 0.74f, 0.48f, 1.00f);
     public static readonly Vector4 White = new(1.00f, 1.00f, 1.00f, 1.00f);
-    public static readonly Vector4 CapsuleTextWhite = new(0.98f, 0.99f, 1.00f, 1.00f);
+    public static readonly Vector4 CapsuleTextWhite = new(0.97f, 0.98f, 1.00f, 1.00f);
 
     // Pre-packed ABGR uint colors to avoid per-frame ColorConvertFloat4ToU32 calls in draw loops.
     public static readonly uint AccentU32 = Pack(Accent);
@@ -35,44 +36,47 @@ internal static class UiTheme
     public static readonly uint MidProgressGreenU32 = Pack(MidProgressGreen);
     public static readonly uint WhiteU32 = Pack(White);
     public static readonly uint CapsuleTextWhiteU32 = Pack(CapsuleTextWhite);
-    public static readonly uint CardBgU32 = Pack(new(0.11f, 0.13f, 0.17f, 0.82f));
-    public static readonly uint CardBorderU32 = Pack(new(0.42f, 0.50f, 0.64f, 0.24f));
-    public static readonly uint ActiveRowU32 = Pack(new(0.22f, 0.72f, 0.46f, 0.16f));
-    public static readonly uint CapsuleBaseU32 = Pack(new(0.09f, 0.11f, 0.15f, 0.92f));
-    public static readonly uint ProgressTrackU32 = Pack(new(0.14f, 0.17f, 0.22f, 0.95f));
-    public static readonly uint CooldownBarBgU32 = Pack(new(0.13f, 0.15f, 0.21f, 0.85f));
-    public static readonly uint CooldownBarHoverU32 = Pack(new(0.18f, 0.21f, 0.28f, 0.90f));
-    public static readonly uint CooldownBarBorderU32 = Pack(new(0.40f, 0.46f, 0.58f, 0.22f));
-    public static readonly uint StripHoverBgU32 = Pack(new(0.22f, 0.27f, 0.37f, 0.65f));
-    public static readonly uint StripTravelingBgU32 = Pack(new(0.16f, 0.30f, 0.48f, 0.56f));
-    public static readonly uint StripHomeBgU32 = Pack(new(0.14f, 0.36f, 0.26f, 0.34f));
-    public static readonly uint StripHighBgU32 = Pack(new(0.32f, 0.23f, 0.11f, 0.34f));
-    public static readonly uint StripOpenBgU32 = Pack(new(0.14f, 0.21f, 0.24f, 0.36f));
-    public static readonly uint StripSoonBgU32 = Pack(new(0.13f, 0.20f, 0.32f, 0.34f));
-    public static readonly uint StripCooldownBgU32 = Pack(new(0.14f, 0.16f, 0.22f, 0.28f));
-    public static readonly uint StripTravelingBorderU32 = Pack(Accent with { W = 0.75f });
-    public static readonly uint StripHomeBorderU32 = Pack(MidProgressGreen with { W = 0.45f });
-    public static readonly uint GoBtnDisabledBgU32 = Pack(new(0.22f, 0.28f, 0.38f, 0.45f));
-    public static readonly uint GoBtnBgU32 = Pack(new(0.22f, 0.42f, 0.66f, 0.96f));
-    public static readonly uint GoBtnHoverBgU32 = Pack(new(0.28f, 0.52f, 0.78f, 1.00f));
-    public static readonly uint GoBtnActiveBgU32 = Pack(new(0.18f, 0.36f, 0.58f, 1.00f));
-    public static readonly uint GoBtnCancelBgU32 = Pack(new(0.76f, 0.24f, 0.26f, 0.95f));
+    public static readonly uint CardBgU32 = Pack(new(0.085f, 0.092f, 0.112f, 0.86f));
+    public static readonly uint CardBorderU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.075f));
+    public static readonly uint ActiveRowU32 = Pack(new(0.22f, 0.66f, 0.44f, 0.14f));
+    public static readonly uint CapsuleBaseU32 = Pack(new(0.08f, 0.09f, 0.11f, 0.92f));
+    public static readonly uint ProgressTrackU32 = Pack(new(0.13f, 0.14f, 0.17f, 0.94f));
+    public static readonly uint CooldownBarBgU32 = Pack(new(0.11f, 0.12f, 0.145f, 0.86f));
+    public static readonly uint CooldownBarHoverU32 = Pack(new(0.155f, 0.168f, 0.20f, 0.92f));
+    public static readonly uint CooldownBarBorderU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.07f));
+    public static readonly uint StripHoverBgU32 = Pack(new(0.18f, 0.20f, 0.24f, 0.65f));
+    public static readonly uint StripTravelingBgU32 = Pack(new(0.14f, 0.24f, 0.36f, 0.54f));
+    public static readonly uint StripHomeBgU32 = Pack(new(0.12f, 0.28f, 0.21f, 0.34f));
+    public static readonly uint StripHighBgU32 = Pack(new(0.26f, 0.20f, 0.12f, 0.32f));
+    public static readonly uint StripOpenBgU32 = Pack(new(0.12f, 0.17f, 0.19f, 0.34f));
+    public static readonly uint StripSoonBgU32 = Pack(new(0.12f, 0.16f, 0.24f, 0.32f));
+    public static readonly uint StripCooldownBgU32 = Pack(new(0.11f, 0.12f, 0.145f, 0.32f));
+    public static readonly uint StripTravelingBorderU32 = Pack(Accent with { W = 0.68f });
+    public static readonly uint StripHomeBorderU32 = Pack(MidProgressGreen with { W = 0.42f });
+    public static readonly uint GoBtnDisabledBgU32 = Pack(new(0.19f, 0.21f, 0.25f, 0.50f));
+    public static readonly uint GoBtnBgU32 = Pack(new(0.21f, 0.35f, 0.52f, 0.92f));
+    public static readonly uint GoBtnHoverBgU32 = Pack(new(0.26f, 0.43f, 0.63f, 0.98f));
+    public static readonly uint GoBtnActiveBgU32 = Pack(new(0.17f, 0.29f, 0.44f, 1.00f));
+    public static readonly uint GoBtnCancelBgU32 = Pack(new(0.68f, 0.26f, 0.27f, 0.94f));
     public static readonly uint GoBtnCancelHoverBgU32 = Pack(DangerHover);
     public static readonly uint GoBtnCancelActiveBgU32 = Pack(DangerActive);
-    public static readonly uint ExpOpenBgU32 = Pack(new(0.18f, 0.64f, 0.36f, 0.95f));
-    public static readonly uint ExpRubyBgU32 = Pack(new(0.21f, 0.43f, 0.70f, 0.92f));
-    public static readonly uint ExpIdleBgU32 = Pack(new(0.24f, 0.36f, 0.56f, 0.90f));
-    public static readonly uint FarmStripBgU32 = Pack(new(0.12f, 0.15f, 0.20f, 0.78f));
-    public static readonly uint FarmStripBorderU32 = Pack(new(0.42f, 0.50f, 0.64f, 0.18f));
-    public static readonly uint FarmStripRubyBgU32 = Pack(new(0.14f, 0.22f, 0.34f, 0.40f));
-    public static readonly uint FarmStripRubyBorderU32 = Pack(new(0.29f, 0.66f, 1.00f, 0.30f));
-    public static readonly uint FarmStripActiveBorderU32 = Pack(new(0.24f, 0.78f, 0.46f, 0.52f));
-    public static readonly uint FarmStripActiveBgU32 = Pack(new(0.14f, 0.36f, 0.26f, 0.36f));
-    public static readonly Vector4 GhostBtnBg = new(0.13f, 0.16f, 0.22f, 0.78f);
-    public static readonly Vector4 GhostBtnHover = new(0.19f, 0.24f, 0.33f, 0.92f);
-    public static readonly Vector4 GhostBtnActive = new(0.16f, 0.21f, 0.29f, 1.00f);
-    public static readonly Vector4 GhostBtnBorder = new(0.47f, 0.57f, 0.73f, 0.46f);
-    public static readonly Vector4 GhostBtnFg = new(0.84f, 0.88f, 0.94f, 1.00f);
+    public static readonly uint ExpOpenBgU32 = Pack(new(0.18f, 0.52f, 0.34f, 0.88f));
+    public static readonly uint ExpIdleBgU32 = Pack(new(0.19f, 0.21f, 0.26f, 0.92f));
+    public static readonly uint ExpIdleBorderU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.10f));
+    public static readonly uint ExpIdleFgU32 = Pack(new(0.76f, 0.80f, 0.86f, 1.00f));
+    public static readonly uint FarmStripBgU32 = Pack(new(0.105f, 0.114f, 0.135f, 0.84f));
+    public static readonly uint FarmStripHoverBgU32 = Pack(new(0.14f, 0.152f, 0.18f, 0.90f));
+    public static readonly uint FarmStripBorderU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.065f));
+    public static readonly uint FarmStripHoverBorderU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.13f));
+    public static readonly uint FarmStripActiveBorderU32 = Pack(new(0.30f, 0.74f, 0.50f, 0.48f));
+    public static readonly uint FarmStripActiveBgU32 = Pack(new(0.11f, 0.22f, 0.17f, 0.46f));
+    public static readonly uint FarmStripAccentBarU32 = Pack(new(0.34f, 0.80f, 0.55f, 0.92f));
+    public static readonly uint DividerSubtleU32 = Pack(new(1.00f, 1.00f, 1.00f, 0.08f));
+    public static readonly Vector4 GhostBtnBg = new(0.14f, 0.15f, 0.18f, 0.72f);
+    public static readonly Vector4 GhostBtnHover = new(0.20f, 0.22f, 0.26f, 0.90f);
+    public static readonly Vector4 GhostBtnActive = new(0.12f, 0.13f, 0.16f, 0.96f);
+    public static readonly Vector4 GhostBtnBorder = new(1.00f, 1.00f, 1.00f, 0.12f);
+    public static readonly Vector4 GhostBtnFg = new(0.82f, 0.85f, 0.90f, 1.00f);
 
     public static uint Pack(Vector4 c)
     {
@@ -113,12 +117,12 @@ internal static class UiTheme
         _ => AccentU32
     };
 
-    public static readonly Vector4 CardBg = new(0.11f, 0.13f, 0.17f, 0.82f);
-    public static readonly Vector4 CardBorder = new(0.42f, 0.50f, 0.64f, 0.24f);
-    public static readonly Vector4 FrameBg = new(0.16f, 0.19f, 0.25f, 0.90f);
-    public static readonly Vector4 FrameHover = new(0.21f, 0.25f, 0.33f, 0.95f);
-    public static readonly Vector4 FrameActive = new(0.24f, 0.31f, 0.42f, 1.00f);
-    public static readonly Vector4 ActiveRow = new(0.22f, 0.72f, 0.46f, 0.16f);
+    public static readonly Vector4 CardBg = new(0.085f, 0.092f, 0.112f, 0.86f);
+    public static readonly Vector4 CardBorder = new(1.00f, 1.00f, 1.00f, 0.075f);
+    public static readonly Vector4 FrameBg = new(0.135f, 0.145f, 0.175f, 0.90f);
+    public static readonly Vector4 FrameHover = new(0.185f, 0.200f, 0.240f, 0.94f);
+    public static readonly Vector4 FrameActive = new(0.220f, 0.240f, 0.285f, 0.98f);
+    public static readonly Vector4 ActiveRow = new(0.22f, 0.66f, 0.44f, 0.14f);
 
     public readonly struct StyleScope : IDisposable
     {
@@ -134,61 +138,71 @@ internal static class UiTheme
 
     public static StyleScope PushScope()
     {
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 10));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(8, 4.5f));
-        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6));
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(14, 12));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(8, 5));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 7));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 6f);
-        ImGui.PushStyleVar(ImGuiStyleVar.TabRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.TabRounding, 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding, 4f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 6f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1f);
 
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0.062f, 0.067f, 0.082f, 0.94f));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, CardBg);
         ImGui.PushStyleColor(ImGuiCol.Border, CardBorder);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.085f, 0.092f, 0.112f, 0.97f));
         ImGui.PushStyleColor(ImGuiCol.FrameBg, FrameBg);
         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, FrameHover);
         ImGui.PushStyleColor(ImGuiCol.FrameBgActive, FrameActive);
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.19f, 0.24f, 0.32f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.25f, 0.33f, 0.45f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.20f, 0.28f, 0.40f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.CheckMark, Accent);
-        ImGui.PushStyleColor(ImGuiCol.Tab, new Vector4(0.14f, 0.17f, 0.23f, 0.90f));
-        ImGui.PushStyleColor(ImGuiCol.TabHovered, new Vector4(0.24f, 0.48f, 0.78f, 0.85f));
-        ImGui.PushStyleColor(ImGuiCol.TabActive, new Vector4(0.20f, 0.44f, 0.72f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.17f, 0.22f, 0.30f, 0.88f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.23f, 0.31f, 0.43f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.20f, 0.38f, 0.62f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.Separator, new Vector4(0.42f, 0.50f, 0.64f, 0.22f));
-        return new StyleScope(16, 8);
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.155f, 0.168f, 0.200f, 0.92f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.210f, 0.228f, 0.270f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.130f, 0.142f, 0.170f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.CheckMark, new Vector4(0.76f, 0.85f, 0.96f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.Tab, new Vector4(0.090f, 0.098f, 0.120f, 0.00f));
+        ImGui.PushStyleColor(ImGuiCol.TabHovered, new Vector4(0.180f, 0.200f, 0.245f, 0.80f));
+        ImGui.PushStyleColor(ImGuiCol.TabActive, new Vector4(0.165f, 0.188f, 0.235f, 0.95f));
+        ImGui.PushStyleColor(ImGuiCol.TabUnfocused, new Vector4(0.090f, 0.098f, 0.120f, 0.00f));
+        ImGui.PushStyleColor(ImGuiCol.TabUnfocusedActive, new Vector4(0.135f, 0.150f, 0.185f, 0.90f));
+        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.155f, 0.175f, 0.215f, 0.88f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.205f, 0.232f, 0.285f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.185f, 0.245f, 0.340f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.Separator, new Vector4(1.00f, 1.00f, 1.00f, 0.08f));
+        ImGui.PushStyleColor(ImGuiCol.Text, TextBright);
+        ImGui.PushStyleColor(ImGuiCol.TextDisabled, Muted);
+        return new StyleScope(22, 9);
     }
 
     public static bool PrimaryButton(string label, Vector2 size = default)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.17f, 0.48f, 0.84f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, AccentHover);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, AccentActive);
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.21f, 0.35f, 0.52f, 0.92f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.26f, 0.43f, 0.63f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.17f, 0.29f, 0.44f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.Text, White);
         var clicked = ImGui.Button(label, size);
-        ImGui.PopStyleColor(3);
+        ImGui.PopStyleColor(4);
         return clicked;
     }
 
     public static bool DangerButton(string label, Vector2 size = default)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.76f, 0.24f, 0.26f, 0.95f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.68f, 0.26f, 0.27f, 0.92f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, DangerHover);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, DangerActive);
+        ImGui.PushStyleColor(ImGuiCol.Text, White);
         var clicked = ImGui.Button(label, size);
-        ImGui.PopStyleColor(3);
+        ImGui.PopStyleColor(4);
         return clicked;
     }
 
     public static bool SuccessButton(string label, Vector2 size = default)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.17f, 0.58f, 0.38f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.22f, 0.68f, 0.45f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.14f, 0.48f, 0.31f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.18f, 0.52f, 0.35f, 0.92f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.22f, 0.61f, 0.41f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.15f, 0.44f, 0.29f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.Text, White);
         var clicked = ImGui.Button(label, size);
-        ImGui.PopStyleColor(3);
+        ImGui.PopStyleColor(4);
         return clicked;
     }
 
@@ -220,6 +234,8 @@ internal static class UiTheme
         dl.AddCircleFilled(center, radius, ImGui.ColorConvertFloat4ToU32(color), 16);
         ImGui.Dummy(new Vector2(radius * 2 + 4, frameH));
     }
+
+    public static float BadgeWidth(string text) => ImGui.CalcTextSize(text).X + 26f;
 
     public static void DrawBadge(string text, Vector4 tint, string? tooltip = null)
         => DrawBadge(text, tint, tooltip == null ? null : () => tooltip);
@@ -340,39 +356,39 @@ internal static class UiTheme
     public static bool SegmentButton(string label, bool active, Vector4? activeColor = null, Vector2 size = default)
     {
         if (!active) return ImGui.Button(label, size);
-        var c = activeColor ?? Accent;
-        ImGui.PushStyleColor(ImGuiCol.Button, c with { W = 0.85f });
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, c with { W = 0.95f });
+        var c = activeColor ?? new Vector4(0.24f, 0.38f, 0.56f, 1.00f);
+        ImGui.PushStyleColor(ImGuiCol.Button, c with { W = 0.86f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, c with { W = 0.96f });
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, c);
+        ImGui.PushStyleColor(ImGuiCol.Text, White);
         var clicked = ImGui.Button(label, size);
-        ImGui.PopStyleColor(3);
+        ImGui.PopStyleColor(4);
         return clicked;
     }
 
-    public static void DrawProgressBar(float fraction, string overlay, Vector4 fillColor, float height = 18f)
+    public static void DrawProgressBar(float fraction, string overlay, Vector4 fillColor, float height = 16f)
     {
         fraction = Math.Clamp(fraction, 0f, 1f);
-        var padRight = CardStack.Count > 0 ? 10f : 0f;
-        var width = Math.Max(40f, ImGui.GetContentRegionAvail().X - padRight);
+        var width = CardContentWidth();
         var pos = ImGui.GetCursorScreenPos();
         var end = new Vector2(pos.X + width, pos.Y + height);
         var dl = ImGui.GetWindowDrawList();
-        var radius = height * 0.35f;
+        var radius = height * 0.3f;
 
-        dl.AddRectFilled(pos, end, ImGui.ColorConvertFloat4ToU32(new Vector4(0.14f, 0.17f, 0.22f, 0.95f)), radius);
+        dl.AddRectFilled(pos, end, ProgressTrackU32, radius);
         if (fraction > 0.001f)
         {
             var fillWidth = Math.Max(radius * 2f, width * fraction);
             var fillEnd = new Vector2(Math.Min(end.X, pos.X + fillWidth), end.Y);
-            dl.AddRectFilled(pos, fillEnd, ImGui.ColorConvertFloat4ToU32(fillColor with { W = 0.85f }), radius);
+            dl.AddRectFilled(pos, fillEnd, PackWithAlpha(fillColor, 0.72f), radius);
         }
-        dl.AddRect(pos, end, ImGui.ColorConvertFloat4ToU32(CardBorder), radius);
+        dl.AddRect(pos, end, CardBorderU32, radius);
 
         if (!string.IsNullOrEmpty(overlay))
         {
             var textSize = ImGui.CalcTextSize(overlay);
             var textPos = new Vector2(pos.X + (width - textSize.X) * 0.5f, pos.Y + (height - textSize.Y) * 0.5f);
-            dl.AddText(textPos, ImGui.ColorConvertFloat4ToU32(TextBright), overlay);
+            dl.AddText(textPos, TextBrightU32, overlay);
         }
         ImGui.Dummy(new Vector2(width, height));
     }
@@ -406,7 +422,7 @@ internal static class UiTheme
         var (topLeft, width) = CardStack.Peek();
         var y = ImGui.GetCursorScreenPos().Y + 2f;
         var dl = ImGui.GetWindowDrawList();
-        dl.AddLine(new Vector2(topLeft.X + 10f, y), new Vector2(topLeft.X + width - 10f, y), ImGui.ColorConvertFloat4ToU32(CardBorder), 1f);
+        dl.AddLine(new Vector2(topLeft.X + 10f, y), new Vector2(topLeft.X + width - 10f, y), DividerSubtleU32, 1f);
         ImGui.Dummy(new Vector2(0, 5f));
     }
 
@@ -432,14 +448,57 @@ internal static class UiTheme
         dl.ChannelsMerge();
     }
 
+    public static void RecoverCards()
+    {
+        if (CardStack.Count == 0) return;
+        var dl = ImGui.GetWindowDrawList();
+        while (CardStack.Count > 0)
+        {
+            CardStack.Pop();
+            try
+            {
+                ImGui.PopItemWidth();
+                ImGui.PopTextWrapPos();
+                ImGui.EndGroup();
+                ImGui.EndGroup();
+                ImGui.PopID();
+                dl.ChannelsMerge();
+            }
+            catch { }
+        }
+    }
+
+    public static float CardContentRightScreenX(float rightPadding = 10f)
+    {
+        if (CardStack.Count > 0)
+        {
+            var (topLeft, width) = CardStack.Peek();
+            return topLeft.X + width - rightPadding;
+        }
+        return ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X - rightPadding;
+    }
+
+    public static float CardContentWidth(float padX = 10f)
+    {
+        if (CardStack.Count > 0)
+            return Math.Max(40f, CardStack.Peek().Width - padX * 2f);
+        return Math.Max(40f, ImGui.GetContentRegionAvail().X);
+    }
+
     public static void SameLineRightAligned(float width, float rightPadding = 10f)
     {
-        var rightLocal = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - rightPadding;
-        var prevRightLocal = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + ImGui.GetScrollX();
-        if (rightLocal - width > prevRightLocal + 8f)
-            ImGui.SameLine(rightLocal - width);
+        var rightScreenX = CardContentRightScreenX(rightPadding);
+        var prevRightScreenX = ImGui.GetItemRectMax().X;
+        var targetScreenX = rightScreenX - width;
+        if (targetScreenX > prevRightScreenX + 8f)
+        {
+            ImGui.SameLine(0f, 0f);
+            ImGui.SetCursorScreenPos(new Vector2(targetScreenX, ImGui.GetCursorScreenPos().Y));
+        }
         else
+        {
             ImGui.SameLine();
+        }
     }
 
     public static void SectionTitle(string title, string? subtitle = null)

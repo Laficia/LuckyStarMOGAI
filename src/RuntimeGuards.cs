@@ -29,6 +29,7 @@ public sealed class VersionGateClient : IDisposable
     private readonly CancellationTokenSource cts = new();
     private readonly object sync = new();
 
+    private Task? activeTask;
     private Version? knownLatest;
     private long lastCheckedUnix;
     private long nextAllowedCheckUnix;
@@ -43,7 +44,7 @@ public sealed class VersionGateClient : IDisposable
         var asmVersion = typeof(VersionGateClient).Assembly.GetName().Version;
         currentVersion = asmVersion != null
             ? new Version(Math.Max(0, asmVersion.Major), Math.Max(0, asmVersion.Minor), Math.Max(0, asmVersion.Build), Math.Max(0, asmVersion.Revision))
-            : new Version(0, 0, 0, 22);
+            : new Version(0, 0, 0, 23);
 
         var handler = new HttpClientHandler
         {
@@ -55,14 +56,30 @@ public sealed class VersionGateClient : IDisposable
 
         LoadCache();
         status = VersionGateRules.Evaluate(currentVersion, knownLatest, lastCheckedUnix, lastError);
-        // Kick off one background check on plugin load without delaying startup.
-        TryTriggerCheck(manual: false);
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (knownLatest != null && !status.IsOutdated && lastCheckedUnix > 0 &&
+            nowUnix >= lastCheckedUnix && nowUnix - lastCheckedUnix < VersionGateRules.AutoCheckIntervalSeconds)
+        {
+            nextAutoCheckUnix = lastCheckedUnix + VersionGateRules.AutoCheckIntervalSeconds;
+        }
+        else
+        {
+            // Kick off one background check on plugin load without delaying startup.
+            TryTriggerCheck(manual: false);
+        }
     }
 
     public void Dispose()
     {
         try { cts.Cancel(); }
         catch { }
+        Task? pending;
+        lock (sync) pending = activeTask;
+        if (pending != null)
+        {
+            try { pending.Wait(1500); }
+            catch { }
+        }
         http.Dispose();
         cts.Dispose();
     }
@@ -110,10 +127,11 @@ public sealed class VersionGateClient : IDisposable
             if (!manual && now < nextAutoCheckUnix) return false;
             isChecking = true;
             nextAllowedCheckUnix = now + VersionGateRules.ManualCheckCooldownSeconds;
-            nextAutoCheckUnix = now + VersionGateRules.FailureRetrySeconds;
+            if (!manual) nextAutoCheckUnix = now + VersionGateRules.FailureRetrySeconds;
+            else nextAutoCheckUnix = Math.Max(nextAutoCheckUnix, now + VersionGateRules.FailureRetrySeconds);
+            activeTask = Task.Run(() => CheckAsync(cts.Token));
         }
 
-        _ = Task.Run(() => CheckAsync(cts.Token));
         return true;
     }
 
@@ -169,6 +187,10 @@ public sealed class VersionGateClient : IDisposable
             SaveCache(latest.ToString(), now);
         }
         catch (OperationCanceledException)
+        {
+            lock (sync) isChecking = false;
+        }
+        catch (ObjectDisposedException)
         {
             lock (sync) isChecking = false;
         }

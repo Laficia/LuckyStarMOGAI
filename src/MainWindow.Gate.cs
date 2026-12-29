@@ -12,20 +12,20 @@ public sealed partial class MainWindow
 {
     private sealed class GateStripView
     {
-        public required FarmGateRowItem Row { get; init; }
+        public required FarmGateRowItem Row { get; set; }
         public required int Id { get; init; }
         public required bool IsHomeWorld { get; init; }
         public required string DcChar { get; init; }
         public required uint DcColorU32 { get; init; }
         public required string? InstTag { get; init; }
-        public required string EtaText { get; init; }
-        public required uint EtaColorU32 { get; init; }
-        public required float Fraction { get; init; }
-        public required string CapLabel { get; init; }
-        public required uint CapFillU32 { get; init; }
-        public required uint CapBarU32 { get; init; }
-        public required uint CapBorderU32 { get; init; }
-        public required uint DefaultBgU32 { get; init; }
+        public required string EtaText { get; set; }
+        public required uint EtaColorU32 { get; set; }
+        public required float Fraction { get; set; }
+        public required string CapLabel { get; set; }
+        public required uint CapFillU32 { get; set; }
+        public required uint CapBarU32 { get; set; }
+        public required uint CapBorderU32 { get; set; }
+        public required uint DefaultBgU32 { get; set; }
     }
 
     private sealed class GateDcGroupView
@@ -46,13 +46,15 @@ public sealed partial class MainWindow
         public required List<GateStripView> ClosedRows { get; init; }
         public required List<GateDcGroupView> ActiveByDc { get; init; }
         public required List<GateDcGroupView> ClosedByDc { get; init; }
-        public required string FastestFoldText { get; init; }
+        public required string FastestFoldText { get; set; }
     }
 
     private sealed class GateViewSnapshot
     {
         public required int CacheVersion { get; init; }
-        public required long NowUnix { get; init; }
+        public required long BuiltAtUnix { get; init; }
+        public required long NextBoundaryUnix { get; init; }
+        public long LabelsUpdatedAtUnix { get; set; }
         public required string DcScope { get; init; }
         public required int FilterFarmIndex { get; init; }
         public required bool IncludeSoon3h { get; init; }
@@ -60,7 +62,7 @@ public sealed partial class MainWindow
         public required string CurrentWorld { get; init; }
         public required FarmGateSortMode SortMode { get; init; }
         public required FarmGateSummaryCounts TotalCounts { get; init; }
-        public required OkinaMoonInfo Moon { get; init; }
+        public required OkinaMoonInfo Moon { get; set; }
         public required List<GateMobGroupView> Groups { get; init; }
     }
 
@@ -83,16 +85,22 @@ public sealed partial class MainWindow
     private GateViewSnapshot GetGateSnapshot(FarmGateCacheData? cache, int cacheVersion, long nowUnix, string currentWorld)
     {
         var s = gateSnapshot;
-        if (s != null &&
-            s.CacheVersion == cacheVersion &&
-            s.NowUnix == nowUnix &&
-            s.FilterFarmIndex == gateFilterFarmIndex &&
-            s.IncludeSoon3h == gateIncludeSoon3h &&
-            s.OnlyCurrentWorld == gateOnlyCurrentWorld &&
-            s.SortMode == gateSortMode &&
-            string.Equals(s.DcScope, gateDcScope, StringComparison.Ordinal) &&
-            string.Equals(s.CurrentWorld, currentWorld, StringComparison.Ordinal))
+        var sameKey = s != null &&
+                      s.CacheVersion == cacheVersion &&
+                      s.FilterFarmIndex == gateFilterFarmIndex &&
+                      s.IncludeSoon3h == gateIncludeSoon3h &&
+                      s.OnlyCurrentWorld == gateOnlyCurrentWorld &&
+                      s.SortMode == gateSortMode &&
+                      string.Equals(s.DcScope, gateDcScope, StringComparison.Ordinal) &&
+                      string.Equals(s.CurrentWorld, currentWorld, StringComparison.Ordinal);
+        if (sameKey && nowUnix >= s!.BuiltAtUnix && nowUnix < s.BuiltAtUnix + 15 && nowUnix < s.NextBoundaryUnix)
         {
+            if (s.LabelsUpdatedAtUnix != nowUnix)
+            {
+                s.LabelsUpdatedAtUnix = nowUnix;
+                s.Moon = FarmGateEvaluator.EvaluateOkinaMoon(nowUnix);
+                RefreshSnapshotLabelsInPlace(s, nowUnix);
+            }
             return s;
         }
 
@@ -101,6 +109,22 @@ public sealed partial class MainWindow
         var moon = FarmGateEvaluator.EvaluateOkinaMoon(nowUnix);
         var sortMode = gateSortMode == FarmGateSortMode.Server ? FarmGateSortMode.Server : FarmGateSortMode.Urgency;
         var groupByDc = sortMode == FarmGateSortMode.Server && gateDcScope == FarmGateSpecs.AllDcScope;
+
+        var nextBoundary = long.MaxValue;
+        for (var i = 0; i < allScopeRows.Count; i++)
+        {
+            var e = allScopeRows[i].Eval;
+            if (e.Status == FarmGateStatus.Cooldown)
+            {
+                if (e.WindowStartUnix > nowUnix && e.WindowStartUnix < nextBoundary) nextBoundary = e.WindowStartUnix;
+                var soonEdge = e.WindowStartUnix - FarmGateEvaluation.SoonThresholdSeconds;
+                if (soonEdge > nowUnix && soonEdge < nextBoundary) nextBoundary = soonEdge;
+            }
+            else if (e.Status == FarmGateStatus.Open && e.WindowEndUnix > nowUnix && e.WindowEndUnix < nextBoundary)
+            {
+                nextBoundary = e.WindowEndUnix;
+            }
+        }
 
         var rowsByMob = new Dictionary<uint, List<FarmGateRowItem>>(FarmGateSpecs.All.Length);
         for (var i = 0; i < allScopeRows.Count; i++)
@@ -202,7 +226,9 @@ public sealed partial class MainWindow
         s = new GateViewSnapshot
         {
             CacheVersion = cacheVersion,
-            NowUnix = nowUnix,
+            BuiltAtUnix = nowUnix,
+            NextBoundaryUnix = nextBoundary,
+            LabelsUpdatedAtUnix = nowUnix,
             DcScope = gateDcScope,
             FilterFarmIndex = gateFilterFarmIndex,
             IncludeSoon3h = includeSoon,
@@ -217,6 +243,113 @@ public sealed partial class MainWindow
         return s;
     }
 
+    private static void RefreshSnapshotLabelsInPlace(GateViewSnapshot snapshot, long nowUnix)
+    {
+        for (var g = 0; g < snapshot.Groups.Count; g++)
+        {
+            var group = snapshot.Groups[g];
+            for (var i = 0; i < group.ActiveRows.Count; i++)
+                UpdateStripDynamicFields(group.ActiveRows[i], nowUnix);
+            if (group.ClosedRows.Count > 0)
+            {
+                GateStripView? fastest = null;
+                for (var i = 0; i < group.ClosedRows.Count; i++)
+                {
+                    var view = group.ClosedRows[i];
+                    UpdateStripDynamicFields(view, nowUnix);
+                    if (fastest == null || view.Row.Eval.RemainingSeconds < fastest.Row.Eval.RemainingSeconds)
+                        fastest = view;
+                }
+                if (fastest != null)
+                {
+                    group.FastestFoldText = $"未进闸 · 冷却中 ({group.ClosedRows.Count} 服)   最快：{fastest.Row.WorldName} {FarmGateEvaluator.FormatShortClock(fastest.Row.Eval.WindowStartUnix, nowUnix)} ({FarmGateEvaluator.FormatCompactDuration(fastest.Row.Eval.RemainingSeconds)}后)";
+                }
+            }
+        }
+    }
+
+    private static void UpdateStripDynamicFields(GateStripView view, long nowUnix)
+    {
+        var oldRow = view.Row;
+        if (oldRow.RawTimer == null) return;
+        var eval = FarmGateEvaluator.Evaluate(oldRow.RawTimer, nowUnix);
+        view.Row = oldRow with { Eval = eval };
+        var (etaText, etaColor, frac, capLabel, capFill, capBar, capBorder, defaultBg) =
+            ComputeStripVisuals(eval, view.IsHomeWorld, nowUnix);
+        view.EtaText = etaText;
+        view.EtaColorU32 = etaColor;
+        view.Fraction = frac;
+        view.CapLabel = capLabel;
+        view.CapFillU32 = capFill;
+        view.CapBarU32 = capBar;
+        view.CapBorderU32 = capBorder;
+        view.DefaultBgU32 = defaultBg;
+    }
+
+    private static (string EtaText, uint EtaColor, float Fraction, string CapLabel, uint CapFill, uint CapBar, uint CapBorder, uint DefaultBg)
+        ComputeStripVisuals(FarmGateEvaluation eval, bool isHome, long nowUnix)
+    {
+        var defaultBg = isHome
+            ? UiTheme.StripHomeBgU32
+            : eval.Status == FarmGateStatus.OpenFull || (eval.Status == FarmGateStatus.Open && eval.Percent >= 50.0)
+                ? UiTheme.StripHighBgU32
+                : eval.Status == FarmGateStatus.Open
+                    ? UiTheme.StripOpenBgU32
+                    : eval.IsSoon3h
+                        ? UiTheme.StripSoonBgU32
+                        : UiTheme.StripCooldownBgU32;
+
+        var (etaText, etaColor) = eval.Status switch
+        {
+            FarmGateStatus.OpenFull => ("可随时触发", UiTheme.ForcedOpenU32),
+            FarmGateStatus.Open => ($"距满 {FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}", UiTheme.MutedU32),
+            FarmGateStatus.Cooldown when eval.IsSoon3h => ($"{FarmGateEvaluator.FormatShortClock(eval.WindowStartUnix, nowUnix)}", UiTheme.AccentU32),
+            FarmGateStatus.Cooldown => ($"{FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}后", UiTheme.MutedU32),
+            _ => ("", UiTheme.MutedU32)
+        };
+
+        float frac = 0f;
+        string capLabel;
+        uint capFill = 0, capBar = 0, capBorder;
+        switch (eval.Status)
+        {
+            case FarmGateStatus.OpenFull:
+                frac = 1f;
+                capLabel = "强制 100%";
+                capFill = CapFillOpenFullU32;
+                capBar = CapBarOpenFullU32;
+                capBorder = CapBorderOpenFullU32;
+                break;
+            case FarmGateStatus.Open when eval.Percent >= 50.0:
+                frac = (float)(eval.Percent / 100.0);
+                capLabel = $"进闸 {Math.Round(eval.Percent):F0}%";
+                capFill = CapFillGoldU32;
+                capBar = CapBarGoldU32;
+                capBorder = CapBorderGoldU32;
+                break;
+            case FarmGateStatus.Open:
+                frac = (float)(eval.Percent / 100.0);
+                capLabel = $"进闸 {Math.Round(eval.Percent):F0}%";
+                capFill = CapFillGreenU32;
+                capBar = CapBarGreenU32;
+                capBorder = CapBorderGreenU32;
+                break;
+            case FarmGateStatus.Cooldown when eval.IsSoon3h:
+                capLabel = $"3h内 · {FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}";
+                capBorder = CapBorderSoonU32;
+                break;
+            case FarmGateStatus.Cooldown:
+                capLabel = "冷却中";
+                capBorder = CapBorderMutedU32;
+                break;
+            default:
+                capLabel = "未同步";
+                capBorder = CapBorderMutedU32;
+                break;
+        }
+        return (etaText, etaColor, frac, capLabel, capFill, capBar, capBorder, defaultBg);
+    }
+
     private static List<GateStripView> BuildStripViews(List<FarmGateRowItem> rows, string currentWorld, long nowUnix, ref int nextId)
     {
         var list = new List<GateStripView>(rows.Count);
@@ -225,68 +358,8 @@ public sealed partial class MainWindow
             var row = rows[i];
             var eval = row.Eval;
             var isHome = !string.IsNullOrEmpty(currentWorld) && string.Equals(row.WorldName, currentWorld, StringComparison.Ordinal);
-
-            var defaultBg = isHome
-                ? UiTheme.StripHomeBgU32
-                : eval.Status == FarmGateStatus.OpenFull || (eval.Status == FarmGateStatus.Open && eval.Percent >= 50.0)
-                    ? UiTheme.StripHighBgU32
-                    : eval.Status == FarmGateStatus.Open
-                        ? UiTheme.StripOpenBgU32
-                        : eval.IsSoon3h
-                            ? UiTheme.StripSoonBgU32
-                            : UiTheme.StripCooldownBgU32;
-
-            var (etaText, etaColor) = eval.Status switch
-            {
-                FarmGateStatus.OpenFull => ("可随时触发", UiTheme.ForcedOpenU32),
-                FarmGateStatus.Open => ($"距满 {FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}", UiTheme.MutedU32),
-                FarmGateStatus.Cooldown when eval.IsSoon3h => ($"{FarmGateEvaluator.FormatShortClock(eval.WindowStartUnix, nowUnix)}", UiTheme.AccentU32),
-                FarmGateStatus.Cooldown => ($"{FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}后", UiTheme.MutedU32),
-                _ => ("", UiTheme.MutedU32)
-            };
-
-            float frac;
-            string capLabel;
-            uint capFill = 0, capBar = 0, capBorder;
-            switch (eval.Status)
-            {
-                case FarmGateStatus.OpenFull:
-                    frac = 1f;
-                    capLabel = "强制 100%";
-                    capFill = CapFillOpenFullU32;
-                    capBar = CapBarOpenFullU32;
-                    capBorder = CapBorderOpenFullU32;
-                    break;
-                case FarmGateStatus.Open when eval.Percent >= 50.0:
-                    frac = (float)(eval.Percent / 100.0);
-                    capLabel = $"进闸 {Math.Round(eval.Percent):F0}%";
-                    capFill = CapFillGoldU32;
-                    capBar = CapBarGoldU32;
-                    capBorder = CapBorderGoldU32;
-                    break;
-                case FarmGateStatus.Open:
-                    frac = (float)(eval.Percent / 100.0);
-                    capLabel = $"进闸 {Math.Round(eval.Percent):F0}%";
-                    capFill = CapFillGreenU32;
-                    capBar = CapBarGreenU32;
-                    capBorder = CapBorderGreenU32;
-                    break;
-                case FarmGateStatus.Cooldown when eval.IsSoon3h:
-                    frac = 0f;
-                    capLabel = $"3h内 · {FarmGateEvaluator.FormatCompactDuration(eval.RemainingSeconds)}";
-                    capBorder = CapBorderSoonU32;
-                    break;
-                case FarmGateStatus.Cooldown:
-                    frac = 0f;
-                    capLabel = "冷却中";
-                    capBorder = CapBorderMutedU32;
-                    break;
-                default:
-                    frac = 0f;
-                    capLabel = "未同步";
-                    capBorder = CapBorderMutedU32;
-                    break;
-            }
+            var (etaText, etaColor, frac, capLabel, capFill, capBar, capBorder, defaultBg) =
+                ComputeStripVisuals(eval, isHome, nowUnix);
 
             list.Add(new GateStripView
             {
@@ -395,7 +468,7 @@ public sealed partial class MainWindow
             if (cache != null)
             {
                 var badgeText = $"{cache.Source} · {FarmGateEvaluator.FormatAge(cache.FetchedAtUnix, nowUnix)}";
-                var badgeW = ImGui.CalcTextSize(badgeText).X + 26f;
+                var badgeW = UiTheme.BadgeWidth(badgeText);
                 SameLineIfFits(badgeW);
                 UiTheme.DrawBadge(badgeText, UiTheme.Accent);
             }
@@ -513,8 +586,11 @@ public sealed partial class MainWindow
         var expH = ImGui.GetTextLineHeight() + 4f;
         var expW = Math.Max(34f, expTextSz.X + 12f);
         var expDl = ImGui.GetWindowDrawList();
-        expDl.AddRectFilled(expPos, new Vector2(expPos.X + expW, expPos.Y + expH), hasOpen ? UiTheme.ExpOpenBgU32 : UiTheme.ExpIdleBgU32, 4f);
-        expDl.AddText(new Vector2(expPos.X + (expW - expTextSz.X) * 0.5f, expPos.Y + (expH - expTextSz.Y) * 0.5f), UiTheme.WhiteU32, spec.Expansion);
+        var expEnd = new Vector2(expPos.X + expW, expPos.Y + expH);
+        expDl.AddRectFilled(expPos, expEnd, hasOpen ? UiTheme.ExpOpenBgU32 : UiTheme.ExpIdleBgU32, 4f);
+        if (!hasOpen) expDl.AddRect(expPos, expEnd, UiTheme.ExpIdleBorderU32, 4f, ImDrawFlags.None, 1f);
+        expDl.AddText(new Vector2(expPos.X + (expW - expTextSz.X) * 0.5f, expPos.Y + (expH - expTextSz.Y) * 0.5f),
+            hasOpen ? UiTheme.WhiteU32 : UiTheme.ExpIdleFgU32, spec.Expansion);
         ImGui.Dummy(new Vector2(expW, expH));
 
         ImGui.SameLine(0, 8f);
@@ -533,7 +609,7 @@ public sealed partial class MainWindow
             ImGui.SameLine(0, 5f);
             DrawSolidPillU32($"{counts.Open}服进闸", OpenCountBgU32);
         }
-        else if (gateIncludeSoon3h && counts.Soon3h > 0)
+        if (gateIncludeSoon3h && counts.Soon3h > 0)
         {
             ImGui.SameLine(0, 5f);
             DrawSolidPillU32($"{counts.Soon3h}服3h内", SoonCountBgU32);
@@ -546,9 +622,14 @@ public sealed partial class MainWindow
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(moon.Summary);
         }
 
-        // Match the right edge of the 46px "前往" button inside each strip (10px card pad + 6px strip inner pad).
+        // Match the right edge of the 46px "前往" button inside each strip (10px card pad + 6px strip inner pad); wrap safely on narrow windows.
         const float tpW = 46f;
-        UiTheme.SameLineRightAligned(tpW, rightPadding: 16f);
+        var tpRightScreenX = UiTheme.CardContentRightScreenX(16f);
+        if (tpRightScreenX - tpW > ImGui.GetItemRectMax().X + 8f)
+        {
+            ImGui.SameLine(0f, 0f);
+            ImGui.SetCursorScreenPos(new Vector2(tpRightScreenX - tpW, ImGui.GetCursorScreenPos().Y));
+        }
 
         ImGui.BeginDisabled(running || traveling);
         if (UiTheme.GhostButton($"传送##gtp_{spec.FarmIndex}", new Vector2(tpW, 0)))
@@ -608,7 +689,7 @@ public sealed partial class MainWindow
 
     private static bool DrawGateCooldownToggleBar(int farmIndex, string text, bool expanded)
     {
-        var availW = Math.Max(120f, ImGui.GetContentRegionAvail().X - 10f);
+        var availW = Math.Max(120f, UiTheme.CardContentWidth());
         const float barH = 26f;
         var pos = ImGui.GetCursorScreenPos();
         var end = new Vector2(pos.X + availW, pos.Y + barH);
@@ -666,7 +747,7 @@ public sealed partial class MainWindow
 
     private void DrawGateServerStrip(GateStripView view, bool running, TravelRequest? activeTravel)
     {
-        var availW = Math.Max(280f, ImGui.GetContentRegionAvail().X - 10f);
+        var availW = Math.Max(280f, UiTheme.CardContentWidth());
         const float rowH = 30f;
         var pos = ImGui.GetCursorScreenPos();
         var end = new Vector2(pos.X + availW, pos.Y + rowH);
@@ -697,7 +778,7 @@ public sealed partial class MainWindow
         var infoW = Math.Max(40f, btnPos.X - pos.X - 4f);
         ImGui.InvisibleButton("##r", new Vector2(infoW, rowH));
         var rowHovered = ImGui.IsItemHovered();
-        if (rowHovered) ImGui.SetTooltip(BuildGateRowTooltip(row));
+        if (rowHovered) ImGui.SetTooltip(BuildGateRowTooltip(row, gateClient.Snapshot?.FetchedAtUnix ?? 0));
 
         ImGui.SetCursorScreenPos(btnPos);
         ImGui.BeginDisabled(running);
@@ -713,6 +794,7 @@ public sealed partial class MainWindow
         {
             if (isThisTraveling) controller.CancelTravel();
             else controller.StartCrossWorldTravel(row.Spec.FarmIndex, row.WorldName, out _, Plugin.Configuration.AutoStartFarmAfterTravel);
+            InvalidateHeaderCache();
         }
         if (btnHovered)
         {
@@ -809,7 +891,7 @@ public sealed partial class MainWindow
             running ? UiTheme.MutedU32 : UiTheme.CapsuleTextWhiteU32, btnText);
     }
 
-    private static string BuildGateRowTooltip(FarmGateRowItem row)
+    private static string BuildGateRowTooltip(FarmGateRowItem row, long cacheFetchedAtUnix)
     {
         var spec = row.Spec;
         var eval = row.Eval;
@@ -824,6 +906,8 @@ public sealed partial class MainWindow
             tip += $"\n预计进闸：{FormatLocalTime(eval.WindowStartUnix)}";
         if (eval.WindowEndUnix > 0)
             tip += $"\n预计满开：{FormatLocalTime(eval.WindowEndUnix)}";
+        if (row.EntryFetchedAtUnix > 0 && Math.Abs(row.EntryFetchedAtUnix - cacheFetchedAtUnix) > 60)
+            tip += $"\n本服数据更新：{FormatLocalTime(row.EntryFetchedAtUnix)}";
         if (!string.IsNullOrEmpty(spec.ExtraHint))
             tip += $"\n特殊条件：{spec.ExtraHint}";
         return tip;

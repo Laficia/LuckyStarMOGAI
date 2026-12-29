@@ -52,7 +52,7 @@ public class Configuration : IPluginConfiguration
         for (var i = 0; i < Selections.Length; i++)
             if (Selections[i] == null || Selections[i].Length != FarmProfiles.NameIds[i].Length)
                 Selections[i] = Enumerable.Repeat(true, FarmProfiles.NameIds[i].Length).ToArray();
-        DelayTime = Math.Max(DelayTime, 0);
+        DelayTime = Math.Clamp(DelayTime, 0, 120);
         BRankKillGoal = Math.Clamp(BRankKillGoal, 0, 9999);
         MaxDeathRecoveries = Math.Clamp(MaxDeathRecoveries <= 0 ? 3 : MaxDeathRecoveries, 1, 10);
         DurabilityWarningThreshold = Math.Clamp(DurabilityWarningThreshold, 0, 50);
@@ -61,5 +61,5 @@ public class Configuration : IPluginConfiguration
         if (!Enum.IsDefined(Rotation)) Rotation = RotationProvider.AE;
     }
 
-    public void Save() => pluginInterface!.SavePluginConfig(this);
+    public void Save() => pluginInterface?.SavePluginConfig(this);
 }

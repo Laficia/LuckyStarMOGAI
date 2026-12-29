@@ -124,9 +124,13 @@ public sealed class RubyPatrol(IFarmHost host)
             awaitingSceneReady=false;sceneReadySince=null;
         }
         var mobs=host.Mobs;
-        for (var i = 0; i < mobs.Count; i++)
-            if (mobs[i].NameId == 5984 && mobs[i].Hp > 0)
-            { Stop("发现巨大鳐，已停止农怪；请通知狩猎玩家"); return; }
+        var stopOnName=_profile.StopOnName;
+        if (stopOnName != 0)
+        {
+            for (var i = 0; i < mobs.Count; i++)
+                if (mobs[i].NameId == stopOnName && mobs[i].Hp > 0)
+                { Stop("发现巨大鳐，已停止农怪；请通知狩猎玩家"); return; }
+        }
         Progress.Observe(mobs);
         if(Progress.Completed){Completed=true;Stop("已勾选小怪的数量目标全部完成，农怪已停止");host.ClearTarget();return;}
         if(_defending && Progress.Done(defenseName))
@@ -165,7 +169,7 @@ public sealed class RubyPatrol(IFarmHost host)
         {
             case RubyPhase.TownExitApproach:
                 if(c.Diving){ReleaseMovement();SetPhase(RubyPhase.Approach,now);return;}
-                if(Vector3.Distance(c.Position,RubyCaves.Tamamizu.Interior)<4){ReleaseMovement();SetPhase(RubyPhase.TownExit,now);return;}
+                if(IsAtTransitionGoal(c.Position,RubyCaves.Tamamizu.Interior)){ReleaseMovement();SetPhase(RubyPhase.TownExit,now);return;}
                 if(!PrepareTravel(now,false))return;
                 Navigate(RubyCaves.Tamamizu.Interior,false,now,false,"玉水村：骑乘前往海底出口");
                 break;
@@ -173,7 +177,10 @@ public sealed class RubyPatrol(IFarmHost host)
                 if(c.Diving && Vector3.Distance(c.Position,RubyCaves.Tamamizu.Exterior)<30)
                 {ReleaseMovement();SetPhase(RubyPhase.Approach,now);return;}
                 if(!PrepareTravel(now,false))return;
-                Navigate(RubyCaves.CrossTrigger(RubyCaves.Tamamizu,false),c.Flying,now,true,"玉水村：保持骑乘出村并等待下潜过渡");
+                if(host.PreferHostFlight)
+                    Navigate(RubyCaves.Tamamizu.Exterior,true,now,true,"玉水村：自动出村并进入潜水模式");
+                else
+                    Navigate(RubyCaves.CrossTrigger(RubyCaves.Tamamizu,false),c.Flying,now,true,"玉水村：保持骑乘出村并等待下潜过渡");
                 break;
             case RubyPhase.Scan:
                 if(c.Diving){Stop("尚未完成进入洞穴，请检查入口");return;}
@@ -213,27 +220,33 @@ public sealed class RubyPatrol(IFarmHost host)
                 break;
             case RubyPhase.ExitApproach:
                 if(c.Diving){Stop("出口前已意外进入水中，请检查当前位置");return;}
-                if(Vector3.Distance(c.Position,cave.Interior)<4){ReleaseMovement();SetPhase(RubyPhase.Exit,now);return;}
-                if(!PrepareTravel(now,FlyBetweenTargets))return;
-                Navigate(cave.Interior,MountBetweenTargets && FlyBetweenTargets,now,false,cave.Name+"：返回洞内出口前");
+                if(IsAtTransitionGoal(c.Position,cave.Interior)){ReleaseMovement();SetPhase(RubyPhase.Exit,now);return;}
+                if(!PrepareTravel(now,host.PreferHostFlight ? false : FlyBetweenTargets))return;
+                Navigate(cave.Interior,host.PreferHostFlight ? false : (MountBetweenTargets && FlyBetweenTargets),now,false,cave.Name+"：返回洞内出口前");
                 break;
             case RubyPhase.Exit:
                 if(c.Diving && Vector3.Distance(c.Position,cave.Exterior)<30)
                 {ReleaseMovement();CaveIndex=NextCave();SetPhase(RubyPhase.Approach,now);return;}
-                if(!PrepareTravel(now,FlyBetweenTargets))return;
-                Navigate(RubyCaves.CrossTrigger(cave,false),c.Flying || (MountBetweenTargets && FlyBetweenTargets),now,true,cave.Name+"：保持骑乘穿过出口");
+                if(!PrepareTravel(now,host.PreferHostFlight ? false : FlyBetweenTargets))return;
+                if(host.PreferHostFlight)
+                    Navigate(cave.Exterior,true,now,true,cave.Name+"：穿过出口并进入潜水模式");
+                else
+                    Navigate(RubyCaves.CrossTrigger(cave,false),c.Flying || (MountBetweenTargets && FlyBetweenTargets),now,true,cave.Name+"：保持骑乘穿过出口");
                 break;
             case RubyPhase.Approach:
                 if(!c.Diving){Stop("洞间移动需要已下潜状态；请检查洞穴出口");return;}
                 if(!PrepareTravel(now,true))return;
-                if(Vector3.Distance(c.Position,cave.Exterior)<4){ReleaseMovement();SetPhase(RubyPhase.Enter,now);return;}
+                if(IsAtTransitionGoal(c.Position,cave.Exterior)){ReleaseMovement();SetPhase(RubyPhase.Enter,now);return;}
                 Navigate(cave.Exterior,true,now,false,"潜水前往"+cave.Name);
                 break;
             case RubyPhase.Enter:
                 if(!c.Diving && Vector3.Distance(c.Position,cave.Interior)<30)
                 {ReleaseMovement();SetPhase(RubyPhase.Scan,now);return;}
                 if(!PrepareTravel(now,true))return;
-                Navigate(RubyCaves.CrossTrigger(cave,true),true,now,true,cave.Name+"：穿过入口并等待过渡");
+                if(host.PreferHostFlight)
+                    Navigate(cave.Interior,true,now,true,cave.Name+"：穿过入口并等待过渡");
+                else
+                    Navigate(RubyCaves.CrossTrigger(cave,true),true,now,true,cave.Name+"：穿过入口并等待过渡");
                 break;
         }
     }
@@ -336,10 +349,19 @@ public sealed class RubyPatrol(IFarmHost host)
         else if(now-_moveAt>1500 && !host.NavigationBusy)
         {
             // At a portal the executor may finish just before its fade. Wait, never repeatedly send the route.
-            if(Vector3.Distance(c.Position,destination)<4)
+            if(IsAtTransitionGoal(c.Position,destination))
             {if(now-_progressAt>20000)Stop("已到洞口但未完成进出过渡，请检查位置");return;}
-            Stop("寻路已被停止或无法到达洞口；不会自动重启");return;
+            var detail=host.LastNavigationTermination;
+            Stop(string.IsNullOrEmpty(detail) ? "寻路已被停止或无法到达洞口；不会自动重启" : $"寻路已被停止或无法到达洞口（{detail}）；不会自动重启");
+            return;
         }
         if(now-_progressAt>30000)Stop("洞穴路段移动卡住，已停止");
+    }
+
+    private static bool IsAtTransitionGoal(Vector3 position, Vector3 destination)
+    {
+        var dx = position.X - destination.X;
+        var dz = position.Z - destination.Z;
+        return dx * dx + dz * dz < 4f * 4f && MathF.Abs(position.Y - destination.Y) < 6f;
     }
 }

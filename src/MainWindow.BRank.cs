@@ -79,13 +79,14 @@ public sealed partial class MainWindow
         Plugin.Configuration.Save();
     }
 
-    private void SaveBRankMarkGoals(uint territory)
+    private void SaveBRankMarkGoals(uint territory, bool immediate = false)
     {
         Plugin.Configuration.BRankPerMarkGoals[territory] = new Dictionary<uint, int>(bRankMarkGoals);
-        Plugin.Configuration.Save();
+        if (immediate) Plugin.Configuration.Save();
+        else MarkConfigDirty();
     }
 
-    private void ApplyUniformBRankGoal(uint territory, BRankMap map, int goal)
+    private void ApplyUniformBRankGoal(uint territory, BRankMap map, int goal, bool immediate = true)
     {
         goal = Math.Clamp(goal, 1, 9999);
         foreach (var mark in map.Marks)
@@ -93,7 +94,8 @@ public sealed partial class MainWindow
         var config = Plugin.Configuration;
         config.BRankKillGoal = goal;
         config.BRankPerMarkGoals[territory] = new Dictionary<uint, int>(bRankMarkGoals);
-        config.Save();
+        if (immediate) config.Save();
+        else MarkConfigDirty();
     }
 
     private Dictionary<uint, int> BuildSelectedBRankGoals(int fallbackGoal)
@@ -136,7 +138,7 @@ public sealed partial class MainWindow
             if (ImGui.InputTextWithHint("##BRankKillGoal", "正整数", ref bRankKillInput, 6, ImGuiInputTextFlags.CharsDecimal) &&
                 int.TryParse(bRankKillInput, NumberStyles.None, CultureInfo.InvariantCulture, out var typed) && typed > 0)
             {
-                ApplyUniformBRankGoal(territory, map, typed);
+                ApplyUniformBRankGoal(territory, map, typed, immediate: false);
             }
             ImGui.SameLine();
             ImGui.TextUnformatted("次");

@@ -68,9 +68,16 @@ public sealed class SSpawnMonitor : IDisposable
             if(SSpawnStopRules.MatchesWatch(state.Watch,signal,now))return Confirm(state,signal.Source);
         if(!inOriginalScene || Environment.TickCount64<nextLocalCheck)return null;
         nextLocalCheck=Environment.TickCount64+200;
-        if(mobs().Any(m=>m.NameId==state.Watch.NameId && m.Hp>0))
+        var liveMobs = mobs();
+        var watchName = state.Watch.NameId;
+        var found = false;
+        for (var i = 0; i < liveMobs.Count; i++)
         {
-            var signal=new SSpawnSignal(state.Watch.RunId,context.Scope,state.Watch.NameId,now,"本地已加载 S 怪");
+            if (liveMobs[i].NameId == watchName && liveMobs[i].Hp > 0) { found = true; break; }
+        }
+        if (found)
+        {
+            var signal=new SSpawnSignal(state.Watch.RunId,context.Scope,watchName,now,"本地已加载 S 怪");
             if(SSpawnStopRules.ShouldStop(state.Watch,signal,context,now))return Confirm(state,signal.Source);
         }
         return null;

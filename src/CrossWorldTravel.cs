@@ -63,6 +63,8 @@ internal sealed class CrossWorldTravelSession(ICrossWorldTravelGateway gateway)
 
     private TravelRequest? request;
     private bool usedLifestream;
+    private bool sawLifestreamBusy;
+    private long? lifestreamIdleSince;
     private long stageStartedAt;
     private long? worldSettledSince;
     private long? arrivalSettledSince;
@@ -202,12 +204,29 @@ internal sealed class CrossWorldTravelSession(ICrossWorldTravelGateway gateway)
             return Stage;
         }
 
+        if (obs.LifestreamBusy)
+        {
+            sawLifestreamBusy = true;
+            lifestreamIdleSince = null;
+        }
+
         if (!string.Equals(obs.CurrentWorld, req.TargetWorld, StringComparison.Ordinal))
         {
             worldSettledSince = null;
+            if (usedLifestream && sawLifestreamBusy && !obs.LifestreamBusy)
+            {
+                lifestreamIdleSince ??= now;
+                if (now - lifestreamIdleSince.Value >= 5_000)
+                    return Fail($"Lifestream 已结束跨服流程但仍停留在「{obs.CurrentWorld}」，已停止等待");
+            }
+            else
+            {
+                lifestreamIdleSince = null;
+            }
             State = $"正在{prefix}前往「{req.TargetWorld}」（当前：{obs.CurrentWorld} · {secs}s）";
             return Stage;
         }
+        lifestreamIdleSince = null;
 
         if (obs.LifestreamBusy || obs.Busy || obs.Casting || obs.Combat)
         {
@@ -321,8 +340,8 @@ internal sealed class CrossWorldTravelSession(ICrossWorldTravelGateway gateway)
         {
             teleportFromTerritory = obs.CurrentTerritory;
             sawMapTransition = false;
-            // Allow enough time for normal teleport cast (4.5s) + brief network latency before considering retry.
-            nextTeleportAttemptAt = now + 7_000;
+            // Allow enough time for normal teleport cast (4.5s) + zone transition latency before considering retry.
+            nextTeleportAttemptAt = now + 10_000;
             State = $"正在传送至「{req.TargetWorld} · {req.TerritoryName}」（{req.MobName}）";
             return null;
         }
@@ -350,6 +369,8 @@ internal sealed class CrossWorldTravelSession(ICrossWorldTravelGateway gateway)
     {
         request = null;
         usedLifestream = false;
+        sawLifestreamBusy = false;
+        lifestreamIdleSince = null;
         stageStartedAt = 0;
         worldSettledSince = null;
         arrivalSettledSince = null;

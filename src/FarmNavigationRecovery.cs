@@ -13,6 +13,7 @@ internal sealed class FarmNavigationRecovery(IFarmHost host)
     private bool active, fly, sawRunning, pending;
     private Vector3 destination, lastPosition, detourStart, detour;
     private long submittedAt, progressAt, nextProbeAt;
+    private long? replanningSince;
     private int attempts, probes;
     private NavigationStep step;
 
@@ -41,6 +42,7 @@ internal sealed class FarmNavigationRecovery(IFarmHost host)
         destination = lastPosition = detourStart = detour = default;
         attempts = probes = 0;
         nextProbeAt = 0;
+        replanningSince = null;
         step = NavigationStep.Travelling;
         State = "";
     }
@@ -62,12 +64,19 @@ internal sealed class FarmNavigationRecovery(IFarmHost host)
         var running = host.PathRunning;
         if (!running && host.NavigationBusy)
         {
-            // A new calculation after our path started may belong to another navigator.
-            if (sawRunning) return Finish(NavigationStep.Cancelled, "导航任务已切换");
+            // Tolerate brief internal re-planning (< 1.5s) before treating a new calculation as another navigator.
+            if (sawRunning)
+            {
+                replanningSince ??= now;
+                if (now - replanningSince.Value >= 1500)
+                    return Finish(NavigationStep.Cancelled, "导航任务已切换");
+                return step;
+            }
             if (now - submittedAt >= 30000) return Finish(NavigationStep.Failed, "等待导航算路超时");
             pending = true;
             return step;
         }
+        replanningSince = null;
 
         // Native navigation can finish between ticks. Only an actual short move
         // to the verified detour endpoint permits resuming an already idle path.

@@ -154,6 +154,7 @@ public sealed class FarmGateMobWorldEntry
 {
     public string WorldName { get; set; } = "";
     public int InstanceCount { get; set; } = 1;
+    public long FetchedAtUnix { get; set; }
     public List<FarmGateTimerRecord> Timers { get; set; } = [];
 }
 
@@ -213,7 +214,8 @@ public readonly record struct FarmGateRowItem(
     string WorldName,
     bool MultiInstance,
     FarmGateTimerRecord? RawTimer,
-    FarmGateEvaluation Eval);
+    FarmGateEvaluation Eval,
+    long EntryFetchedAtUnix = 0);
 
 public readonly record struct FarmGateSummaryCounts(
     int FullOpen,
@@ -264,10 +266,11 @@ public static class FarmGateQuery
                 if (byWorld != null && byWorld.TryGetValue(world.Name, out var entry) && entry.Timers.Count > 0)
                 {
                     var multi = entry.Timers.Count > 1 || entry.InstanceCount > 1;
+                    var entryFetched = entry.FetchedAtUnix > 0 ? entry.FetchedAtUnix : (cache?.FetchedAtUnix ?? 0);
                     foreach (var timer in entry.Timers)
                     {
                         var eval = FarmGateEvaluator.Evaluate(timer, nowUnix);
-                        result.Add(new(spec, world.Dc, world.Name, multi, timer, eval));
+                        result.Add(new(spec, world.Dc, world.Name, multi, timer, eval, entryFetched));
                     }
                 }
                 else
@@ -505,9 +508,17 @@ public sealed class FarmGatePolicy
         if (LastSuccessUnix > 0)
         {
             var expireAt = LastSuccessUnix + CacheTtlSeconds;
-            if (nowUnix < expireAt)
+            var rem = expireAt - nowUnix;
+            if (rem > CacheTtlSeconds)
             {
-                remainingSeconds = expireAt - nowUnix;
+                // System clock moved backwards; clear stale future timestamp so user is never locked out.
+                LastSuccessUnix = 0;
+                remainingSeconds = 0;
+                return false;
+            }
+            if (rem > 0)
+            {
+                remainingSeconds = rem;
                 return true;
             }
         }
@@ -517,9 +528,17 @@ public sealed class FarmGatePolicy
 
     public bool CanRefresh(long nowUnix, out long waitSeconds)
     {
-        if (nowUnix < NextAllowedUnix)
+        var rem = NextAllowedUnix - nowUnix;
+        if (rem > MaxBackoffSeconds)
         {
-            waitSeconds = NextAllowedUnix - nowUnix;
+            // System clock moved backwards beyond max allowed backoff; clear stale lockout.
+            NextAllowedUnix = 0;
+            waitSeconds = 0;
+            return true;
+        }
+        if (rem > 0)
+        {
+            waitSeconds = rem;
             return false;
         }
         waitSeconds = 0;
@@ -598,7 +617,8 @@ public static class FarmGateParser
                     var entry = new FarmGateMobWorldEntry
                     {
                         WorldName = worldName,
-                        InstanceCount = Math.Max(1, GetInt(mw, "instance_count", 1))
+                        InstanceCount = Math.Max(1, GetInt(mw, "instance_count", 1)),
+                        FetchedAtUnix = fetchedAtUnix
                     };
 
                     if (mw.TryGetProperty("timers", out var timersEl) && timersEl.ValueKind == JsonValueKind.Array)
@@ -702,10 +722,21 @@ public static class FarmGateParser
                 cache.Mobs[nameId] = byWorld;
             }
 
+            // Preserve existing multi-instance Nest records when Bear only reports a single older/equal timestamp.
+            if (byWorld.TryGetValue(worldName, out var prevEntry) &&
+                (prevEntry.InstanceCount > 1 || prevEntry.Timers.Count > 1) &&
+                prevEntry.Timers.Count > 0)
+            {
+                var prevMaxAnchor = prevEntry.Timers.Max(t => t.AnchorAtUnix > 0 ? t.AnchorAtUnix : t.LastKilledAtUnix);
+                if (lastDeath <= prevMaxAnchor)
+                    continue;
+            }
+
             byWorld[worldName] = new FarmGateMobWorldEntry
             {
                 WorldName = worldName,
                 InstanceCount = 1,
+                FetchedAtUnix = fetchedAtUnix,
                 Timers =
                 [
                     new FarmGateTimerRecord
@@ -733,13 +764,21 @@ public static class FarmGateParser
     public static string? ExtractBearCsrfToken(string html)
     {
         if (string.IsNullOrEmpty(html)) return null;
-        var m = System.Text.RegularExpressions.Regex.Match(
-            html,
-            @"name=['""]csrfmiddlewaretoken['""][^>]*value=['""]([^'""]+)['""]|value=['""]([^'""]+)['""][^>]*name=['""]csrfmiddlewaretoken['""]",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (!m.Success) return null;
-        var raw = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-        return WebUtility.HtmlDecode(raw);
+        try
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(
+                html,
+                @"name=['""]csrfmiddlewaretoken['""][^>]*value=['""]([^'""]+)['""]|value=['""]([^'""]+)['""][^>]*name=['""]csrfmiddlewaretoken['""]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(2));
+            if (!m.Success) return null;
+            var raw = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            return WebUtility.HtmlDecode(raw);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return null;
+        }
     }
 
     private static long? TryParseIsoUnix(JsonElement obj, string property)

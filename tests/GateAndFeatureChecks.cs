@@ -423,9 +423,13 @@ internal static class GateAndFeatureChecks
             Assert(cfg.BRankPerMarkGoals != null);
             Assert(!cfg.AutoStartFarmAfterTravel, "AutoStartFarmAfterTravel must default to false");
 
-            var cfgHigh = new Configuration { Version = 2, MaxDeathRecoveries = 99, DurabilityWarningThreshold = -10 };
+            var cfgHigh = new Configuration { Version = 2, MaxDeathRecoveries = 99, DurabilityWarningThreshold = -10, DelayTime = 9999 };
             cfgHigh.Initialize(new ConfigurationStore());
-            Assert(cfgHigh.MaxDeathRecoveries == 10 && cfgHigh.DurabilityWarningThreshold == 0);
+            Assert(cfgHigh.MaxDeathRecoveries == 10 && cfgHigh.DurabilityWarningThreshold == 0 && cfgHigh.DelayTime == 120);
+
+            var cfgNegDelay = new Configuration { Version = 2, DelayTime = -5 };
+            cfgNegDelay.Initialize(new ConfigurationStore());
+            Assert(cfgNegDelay.DelayTime == 0);
         });
 
         Check("NavigationRouter.GetStatus reads active provider via a single GetSnapshot call", () =>
@@ -438,6 +442,294 @@ internal static class GateAndFeatureChecks
             Assert(status.Active == NavigationBackend.Navex && status.Ready && status.Busy && status.PathRunning && status.MovementAllowed);
             Assert(navex.SnapshotCalls == 1, $"expected 1 GetSnapshot call, got {navex.SnapshotCalls}");
             Assert(navex.DirectStatePropertyCalls == 0, $"expected 0 direct state property calls on active provider, got {navex.DirectStatePropertyCalls}");
+        });
+
+        Check("FarmRoutePlanner keeps separated species contiguous, merges overlapping species, and cuts detours", () =>
+        {
+            static double CycleLength(List<Vector3> path)
+            {
+                double sum = 0;
+                for (var i = 0; i < path.Count; i++) sum += Vector3.Distance(path[i], path[(i + 1) % path.Count]);
+                return sum;
+            }
+            static int SpeciesSwitches(List<Vector3> path, Dictionary<Vector3, uint> types)
+            {
+                var sw = 0;
+                for (var i = 0; i < path.Count; i++)
+                    if (types[path[i]] != types[path[(i + 1) % path.Count]]) sw++;
+                return sw;
+            }
+            static int LinearSpeciesSwitches(List<Vector3> path, Dictionary<Vector3, uint> types)
+            {
+                var sw = 0;
+                for (var i = 0; i + 1 < path.Count; i++)
+                    if (types[path[i]] != types[path[i + 1]]) sw++;
+                return sw;
+            }
+            static void VerifyPermutation(List<Vector3> input, List<Vector3> output)
+            {
+                var expected = input.Distinct().ToHashSet();
+                Assert(output.Count == expected.Count && output.ToHashSet().SetEquals(expected), "route changed point set");
+            }
+
+            // 1. 颇胝迦 (separated): exact 3-cluster cycle (~3019.42m), never split even linearly from any start
+            var pzjFlags = new[] { true, true, true };
+            var pzjPts = FarmProfiles.Preset(1, pzjFlags);
+            var pzjTypes = FarmProfiles.PresetTypes(1, pzjFlags);
+            foreach (var start in new[] { pzjPts[0], pzjPts[11], pzjPts[14], pzjPts[25], new Vector3(-470, 61, -89) })
+            {
+                var route = FarmRoutePlanner.PlanCycle(pzjPts, start, pzjTypes);
+                VerifyPermutation(pzjPts, route);
+                var len = CycleLength(route);
+                var sw = SpeciesSwitches(route, pzjTypes);
+                var linSw = LinearSpeciesSwitches(route, pzjTypes);
+                Assert(sw == 3 && linSw == 2, $"pzj should stay strictly contiguous, cycleSw={sw}, linearSw={linSw}");
+                Assert(len < 3025, $"pzj route should match exact 3019.42m, got {len:F2}m");
+            }
+
+            // 2. 沉思之物 (separated): 3 contiguous segments, never enter mid-cluster (e.g. near 思4 / 思1 / 思8)
+            var txFlags = new[] { true, true, true };
+            var txPts = FarmProfiles.Preset(2, txFlags);
+            var txTypes = FarmProfiles.PresetTypes(2, txFlags);
+            foreach (var start in new[] { txPts[0], txPts[3], txPts[7], txPts[9], txPts[24], new Vector3(-120, 60, 100) })
+            {
+                var txRoute = FarmRoutePlanner.PlanCycle(txPts, start, txTypes);
+                VerifyPermutation(txPts, txRoute);
+                var sw = SpeciesSwitches(txRoute, txTypes);
+                var linSw = LinearSpeciesSwitches(txRoute, txTypes);
+                Assert(sw == 3 && linSw == 2, $"tanxi must finish each species before moving on, cycleSw={sw}, linearSw={linSw}");
+                Assert(CycleLength(txRoute) < 2600, $"tanxi route too long: {CycleLength(txRoute):F1}m");
+            }
+
+            // 3. 优昙婆罗花 (separated): 2 contiguous segments even from arbitrary start
+            var udFlags = new[] { true, true };
+            var udPts = FarmProfiles.Preset(4, udFlags);
+            var udTypes = FarmProfiles.PresetTypes(4, udFlags);
+            foreach (var start in new[] { udPts[0], udPts[5], udPts[20] })
+            {
+                var udRoute = FarmRoutePlanner.PlanCycle(udPts, start, udTypes);
+                VerifyPermutation(udPts, udRoute);
+                Assert(SpeciesSwitches(udRoute, udTypes) == 2 && LinearSpeciesSwitches(udRoute, udTypes) == 1,
+                    $"udumbara should stay strictly contiguous");
+                Assert(CycleLength(udRoute) < 3550, $"udumbara route too long: {CycleLength(udRoute):F1}m");
+            }
+
+            // 4. 伊休妲 (overlapping): merged into single cluster -> < 2000m
+            var yxdFlags = new[] { true, true, true };
+            var yxdPts = FarmProfiles.Preset(3, yxdFlags);
+            var yxdTypes = FarmProfiles.PresetTypes(3, yxdFlags);
+            var yxdRoute = FarmRoutePlanner.PlanCycle(yxdPts, yxdPts[0], yxdTypes);
+            VerifyPermutation(yxdPts, yxdRoute);
+            Assert(CycleLength(yxdRoute) < 2000, $"yixiuda route too long: {CycleLength(yxdRoute):F1}m");
+
+            // 5. 卢克洛塔 (mixed): 奇美拉 stays contiguous (visited once), total < 5000m
+            var lklFlags = new[] { true, true, true };
+            var lklPts = FarmProfiles.Preset(5, lklFlags);
+            var lklTypes = FarmProfiles.PresetTypes(5, lklFlags);
+            var lklRoute = FarmRoutePlanner.PlanCycle(lklPts, lklPts[0], lklTypes);
+            VerifyPermutation(lklPts, lklRoute);
+            var chimeraId = FarmProfiles.NameIds[5][0];
+            var chimeraEntries = 0;
+            for (var i = 0; i < lklRoute.Count; i++)
+            {
+                var prev = lklTypes[lklRoute[(i - 1 + lklRoute.Count) % lklRoute.Count]] == chimeraId;
+                var curr = lklTypes[lklRoute[i]] == chimeraId;
+                if (!prev && curr) chimeraEntries++;
+            }
+            Assert(chimeraEntries == 1, $"chimera must stay contiguous, entries={chimeraEntries}");
+            Assert(CycleLength(lklRoute) < 4900, $"leucrotta route too long: {CycleLength(lklRoute):F1}m");
+
+            // 6. 蚓螈巨虫 (single species)
+            var minFlags = new[] { true };
+            var minPts = FarmProfiles.Preset(6, minFlags);
+            var minTypes = FarmProfiles.PresetTypes(6, minFlags);
+            var minRoute = FarmRoutePlanner.PlanCycle(minPts, minPts[0], minTypes);
+            VerifyPermutation(minPts, minRoute);
+            Assert(CycleLength(minRoute) < 2450, $"minhocao route too long: {CycleLength(minRoute):F1}m");
+        });
+
+        Check("FarmRoutePlanner and LegacyFarmController guard against hangs, NaN, timeouts and wrap overflow", () =>
+        {
+            // Degenerate inputs terminate cleanly
+            Assert(FarmRoutePlanner.PlanCycle([], Vector3.Zero).Count == 0);
+            Assert(FarmRoutePlanner.PlanCycle([new(float.NaN, 0, 0), new(float.PositiveInfinity, 1, 2)], Vector3.Zero).Count == 0);
+            Assert(FarmRoutePlanner.PlanCycle([new(1, 2, 3), new(1, 2, 3)], Vector3.Zero).Count == 1);
+            Assert(FarmRoutePlanner.PlanCycle([new(10, 0, 0), new(2, 0, 0)], Vector3.Zero)[0] == new Vector3(2, 0, 0));
+
+            // 80-point synthetic loop completes quickly and keeps all points
+            var synth = new List<Vector3>(80);
+            for (var i = 0; i < 80; i++) synth.Add(new((i * 37) % 500, (i % 5) * 3f, (i * 53) % 500));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var synthRoute = FarmRoutePlanner.PlanCycle(synth, Vector3.Zero);
+            sw.Stop();
+            Assert(synthRoute.Count == 80 && sw.ElapsedMilliseconds < 2000, $"80-point plan took {sw.ElapsedMilliseconds}ms");
+
+            // LegacyFarmController mount timeout stops cleanly instead of spinning forever
+            LegacyRuntime.Reset();
+            ECommons.DalamudServices.Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Mounted] = false;
+            ECommons.DalamudServices.Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InFlight] = false;
+            using (var mountPatrol = new LegacyFarmController(false))
+            {
+                mountPatrol.Start([(50, 0, 0)]);
+                for (var t = 0; t <= 16000 && mountPatrol.IsRunning; t += 500) mountPatrol.Tick(t);
+                Assert(!mountPatrol.IsRunning && mountPatrol.State.Contains("上坐骑超时"), $"unexpected mount timeout state: {mountPatrol.State}");
+            }
+
+            // LegacyFarmController takeoff timeout stops cleanly
+            LegacyRuntime.Reset();
+            ECommons.DalamudServices.Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Mounted] = true;
+            ECommons.DalamudServices.Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InFlight] = false;
+            using (var takeoffPatrol = new LegacyFarmController(false))
+            {
+                takeoffPatrol.Start([(50, 0, 0)]);
+                for (var t = 0; t <= 16000 && takeoffPatrol.IsRunning; t += 500) takeoffPatrol.Tick(t);
+                Assert(!takeoffPatrol.IsRunning && takeoffPatrol.State.Contains("起飞超时"), $"unexpected takeoff timeout state: {takeoffPatrol.State}");
+            }
+
+            // Unexpectedly grounded mid-flight (> 2s while >= 5m away) re-enters takeoff automatically
+            LegacyRuntime.Reset();
+            using (var dropPatrol = new LegacyFarmController(false))
+            {
+                dropPatrol.Start([(100, 0, 0)]);
+                dropPatrol.Tick(0);
+                dropPatrol.Tick(100);
+                Assert(!dropPatrol.NeedToTakeOff && !dropPatrol.ReadyToTheNextPos);
+                ECommons.DalamudServices.Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InFlight] = false;
+                dropPatrol.Tick(200);
+                Assert(!dropPatrol.NeedToTakeOff);
+                dropPatrol.Tick(2300);
+                Assert(dropPatrol.NeedToTakeOff && dropPatrol.ReadyToTheNextPos, "dropped mid-flight should re-enter takeoff");
+            }
+
+            // Last empty point wraps straight to index 0 without passing through Count
+            LegacyRuntime.Reset();
+            using (var wrapPatrol = new LegacyFarmController(false))
+            {
+                wrapPatrol.Start([(10, 0, 0), (30, 0, 0)]);
+                wrapPatrol.Tick(0);
+                wrapPatrol.Tick(1);
+                ECommons.DalamudServices.Svc.Objects.LocalPlayer!.Position = new(10, 0, 0);
+                wrapPatrol.Tick(2);
+                Assert(wrapPatrol.DataIndex == 1);
+                wrapPatrol.Tick(3);
+                wrapPatrol.Tick(4);
+                ECommons.DalamudServices.Svc.Objects.LocalPlayer!.Position = new(30, 0, 0);
+                wrapPatrol.Tick(5);
+                Assert(wrapPatrol.DataIndex == 0 && wrapPatrol.WaitingFirst, $"expected immediate wrap to 0, got idx={wrapPatrol.DataIndex}");
+            }
+        });
+
+        Check("RubyPatrol approaches portals on ground first, then delegates portal crossing to Navex ModeHybrid", () =>
+        {
+            var host = new HybridRubyHost
+            {
+                Ctx = new(true, new(1, 613, 0), RubyCaves.Tamamizu.ScanPoint, false, false, false, true, false, false)
+            };
+            var patrol = new RubyPatrol(host);
+            var profile = FarmProfiles.Profile(0, [true, true]);
+            Assert(patrol.Start(profile, [true, true, true], 0));
+            Assert(patrol.Phase == RubyPhase.TownExitApproach);
+            patrol.Tick(0);
+            Assert(host.NormalMoves.Count == 1 && !host.NormalMoves[0].Fly &&
+                   Vector3.Distance(host.NormalMoves[0].Dest, RubyCaves.Tamamizu.Interior) < 0.01f,
+                "TownExitApproach must walk/ride on ground to Tamamizu.Interior first");
+
+            // Arrive at Tamamizu.Interior -> switch to TownExit and use ModeHybrid to Tamamizu.Exterior
+            host.Busy = false;
+            host.Ctx = host.Ctx with { Position = RubyCaves.Tamamizu.Interior, Mounted = true };
+            patrol.Tick(50);
+            Assert(patrol.Phase == RubyPhase.TownExit, $"expected TownExit, got {patrol.Phase}");
+            patrol.Tick(100);
+            Assert(host.DirectMoves.Count == 1 && host.DirectMoves[0].Fly &&
+                   Vector3.Distance(host.DirectMoves[0].Dest, RubyCaves.Tamamizu.Exterior) < 0.01f,
+                "TownExit with Navex must use ModeHybrid directly to Tamamizu.Exterior");
+
+            // Simulate transition completing underwater at Tamamizu.Exterior -> Approach
+            host.Busy = false;
+            host.Ctx = host.Ctx with { Position = RubyCaves.Tamamizu.Exterior, Diving = true };
+            patrol.Tick(150);
+            Assert(patrol.Phase == RubyPhase.Approach);
+
+            // Simulate arriving at cave exterior -> Enter uses ModeHybrid directly to cave.Interior
+            var cave = RubyCaves.All[patrol.CaveIndex];
+            host.Ctx = host.Ctx with { Position = cave.Exterior, Diving = true };
+            patrol.Tick(200);
+            Assert(patrol.Phase == RubyPhase.Enter);
+            patrol.Tick(250);
+            Assert(host.DirectMoves.Count == 2 && host.DirectMoves[1].Fly &&
+                   Vector3.Distance(host.DirectMoves[1].Dest, cave.Interior) < 0.01f,
+                "Enter with Navex must use ModeHybrid directly to cave.Interior");
+        });
+
+        Check("Clock rollback, Bear multi-instance preservation, brief nav replanning and Lifestream failure recovery", () =>
+        {
+            // 1) FarmGatePolicy clears stale future lockouts when system clock moves backwards
+            var policy = new FarmGatePolicy();
+            policy.RecordSuccess(10_000);
+            Assert(policy.CanRefresh(10_000 - 4_000, out var waitRollback) && waitRollback == 0);
+            Assert(!policy.IsCacheFresh(10_000 - 4_000, out var cacheRollback) && cacheRollback == 0);
+
+            // 2) ParseBear preserves existing multi-instance Nest entry on older/equal timestamp and preserves old world FetchedAtUnix
+            var oldTime = 1_700_000_000L;
+            var newTime = 1_700_001_000L;
+            var existing = new FarmGateCacheData
+            {
+                Source = "雀巢公开源（备用）",
+                FetchedAtUnix = oldTime,
+                Mobs = new()
+                {
+                    [5984] = new()
+                    {
+                        ["红玉海"] = new()
+                        {
+                            WorldName = "红玉海",
+                            InstanceCount = 2,
+                            FetchedAtUnix = oldTime,
+                            Timers =
+                            [
+                                new() { Instance = 1, Anchor = "kill", AnchorAtUnix = 1_699_900_000L, LastKilledAtUnix = 1_699_900_000L, WindowStartUnix = 1_700_202_400L, WindowEndUnix = 1_700_375_200L },
+                                new() { Instance = 2, Anchor = "kill", AnchorAtUnix = 1_699_910_000L, LastKilledAtUnix = 1_699_910_000L, WindowStartUnix = 1_700_212_400L, WindowEndUnix = 1_700_385_200L }
+                            ]
+                        },
+                        ["延夏"] = new()
+                        {
+                            WorldName = "延夏",
+                            InstanceCount = 1,
+                            FetchedAtUnix = oldTime,
+                            Timers = [new() { Instance = 1, Anchor = "kill", AnchorAtUnix = 1_699_800_000L, LastKilledAtUnix = 1_699_800_000L, WindowStartUnix = 1_700_102_400L, WindowEndUnix = 1_700_275_200L }]
+                        }
+                    }
+                }
+            };
+            using var bearDoc = JsonDocument.Parse("""{"timers":[{"huntName":"Okina","worldName":"红玉海","lastDeathTime":1699905000,"isMaint":false}]}""");
+            var merged = FarmGateParser.ParseBear(bearDoc.RootElement, ["红玉海"], newTime, existing);
+            Assert(merged.Mobs[5984]["红玉海"].InstanceCount == 2 && merged.Mobs[5984]["红玉海"].Timers.Count == 2);
+            var rows = FarmGateQuery.BuildRows(merged, FarmGateSpecs.AllDcScope, 5984, newTime);
+            Assert(rows.First(r => r.WorldName == "延夏").EntryFetchedAtUnix == oldTime);
+
+            // 3) FarmNavigationRecovery tolerates short (<1.5s) internal re-planning before declaring external switch
+            var navHost = new FakeNavRecoveryHost();
+            var rec = new FarmNavigationRecovery(navHost);
+            var ctx = new FarmContext(true, new(1, 957, 0), Vector3.Zero, false, false, false, true, true, false);
+            rec.Begin(Vector3.Zero, new(100, 0, 0), true, 0);
+            navHost.Running = true;
+            navHost.Busy = true;
+            Assert(rec.Tick(ctx, 100) == NavigationStep.Travelling);
+            navHost.Running = false;
+            navHost.Busy = true;
+            Assert(rec.Tick(ctx, 1000) == NavigationStep.Travelling);
+            Assert(rec.Tick(ctx, 2000) == NavigationStep.Travelling);
+            Assert(rec.Tick(ctx, 2600) == NavigationStep.Cancelled);
+
+            // 4) CrossWorldTravelSession fails fast if Lifestream goes idle while still on origin world
+            var gw = new FakeTravelGateway();
+            var session = new CrossWorldTravelSession(gw);
+            var startObs = new TravelObservation(true, true, false, false, false, false, false, false, false, "红茶川", 129);
+            var req = new TravelRequest(0, "白银乡", "莫古力", 613, "红玉海", "巨大鳐", true);
+            Assert(session.Start(req, startObs, 0, out _));
+            Assert(session.Tick(startObs with { LifestreamBusy = true }, 1000) == TravelStage.WaitingWorldTravel);
+            Assert(session.Tick(startObs with { LifestreamBusy = false }, 2000) == TravelStage.WaitingWorldTravel);
+            Assert(session.Tick(startObs with { LifestreamBusy = false }, 7100) == TravelStage.Failed);
         });
 
         return count;
@@ -476,6 +768,49 @@ internal static class GateAndFeatureChecks
         public Vector3? GroundPoint(Vector3 position) => position;
         public Vector3? NavigationPoint(Vector3 candidate, bool fly) => candidate;
         public Vector3? ResolveHuntPoint(Vector2 point, float playerHeight) => new(point.X, playerHeight, point.Y);
+    }
+
+    private sealed class FakeNavRecoveryHost : IFarmHost
+    {
+        public bool Running;
+        public bool Busy;
+        public FarmContext Context => new(true, new(1, 957, 0), Vector3.Zero, false, false, false, true, true, false);
+        public IReadOnlyList<FarmMob> Mobs => [];
+        public bool NavigationReady => true;
+        public bool PathRunning => Running;
+        public bool NavigationBusy => Busy;
+        public bool MovementAllowed => true;
+        public bool Move(Vector3 position, bool fly) => true;
+        public bool MoveDirect(Vector3 position, bool fly) => true;
+        public void StopMovement() { Running = false; Busy = false; }
+        public void SetCombat(bool enabled) { }
+        public void Focus(ulong id) { }
+        public void Mount() { }
+        public void TakeOff() { }
+        public void Dismount() { }
+    }
+
+    private sealed class HybridRubyHost : IFarmHost
+    {
+        public FarmContext Ctx;
+        public bool Busy;
+        public List<(Vector3 Dest, bool Fly)> NormalMoves = [];
+        public List<(Vector3 Dest, bool Fly)> DirectMoves = [];
+        public FarmContext Context => Ctx;
+        public IReadOnlyList<FarmMob> Mobs => [];
+        public bool NavigationReady => true;
+        public bool NavigationBusy => Busy;
+        public bool MovementAllowed => true;
+        public bool PreferHostFlight => true;
+        public string NavigationEngineName => "Navex";
+        public bool Move(Vector3 position, bool fly) { NormalMoves.Add((position, fly)); Busy = true; return true; }
+        public bool MoveDirect(Vector3 position, bool fly) { DirectMoves.Add((position, fly)); Busy = true; return true; }
+        public void StopMovement() => Busy = false;
+        public void SetCombat(bool enabled) { }
+        public void Focus(ulong id) { }
+        public void Mount() { }
+        public void TakeOff() { }
+        public void Dismount() { }
     }
 
     private sealed class LosFarmHost : IFarmHost

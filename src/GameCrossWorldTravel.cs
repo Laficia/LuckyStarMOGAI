@@ -51,7 +51,7 @@ internal sealed class GameCrossWorldTravelGateway : ICrossWorldTravelGateway
             if (drModuleEnabled.HasFunction)
             {
                 try { return drModuleEnabled.InvokeFunc("FastWorldTravel") == true; }
-                catch { /* IPC call failed transiently; fall back to command presence check */ }
+                catch { return false; }
             }
             return Svc.Commands.Commands.ContainsKey("/pdr");
         }
@@ -110,7 +110,7 @@ internal sealed class GameCrossWorldTravelGateway : ICrossWorldTravelGateway
                     return new(false, false, "Lifestream 正在执行其他任务，请稍候或先中止");
 
                 var canSame = lsCanVisitSameDc.HasFunction && lsCanVisitSameDc.InvokeFunc(targetWorld);
-                var canCross = lsCanVisitCrossDc.HasFunction && lsCanVisitCrossDc.InvokeFunc(targetWorld);
+                var canCross = !canSame && lsCanVisitCrossDc.HasFunction && lsCanVisitCrossDc.InvokeFunc(targetWorld);
                 var hasGuard = lsCanVisitSameDc.HasFunction || lsCanVisitCrossDc.HasFunction;
 
                 if (!hasGuard || canSame || canCross)

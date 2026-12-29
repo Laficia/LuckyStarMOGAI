@@ -101,7 +101,7 @@ internal sealed class CombatPositioning(IFarmHost host)
         }
         else
         {
-            if (distance < .8f) return Fail("目标高度或射程异常，无法继续靠近");
+            if (distance < .4f) return Fail("目标高度或射程异常，无法继续靠近");
             goal = mob.Position;
         }
         if (!host.Move(goal, false)) return Fail("无法提交站位路线，请检查地面寻路");

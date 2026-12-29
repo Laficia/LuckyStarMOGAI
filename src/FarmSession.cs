@@ -97,7 +97,7 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
         if (profile.Ground && profile.RequireAllTargets && profile.Names.Any(n => !host.Mobs.Any(m => m.NameId == n && m.Hp > 0 &&
             Vector3.Distance(m.Position, c.Position) <= 120 && Math.Abs(m.Position.Y - c.Position.Y) <= 18)))
             return Reject("附近未找到每种已勾选的小怪；请靠近两类观梦螺，或调整勾选后重试");
-        Profile = profile; _scope = c.Scope; _points = Order(valid, c.Position);
+        Profile = profile; _scope = c.Scope; _points = Order(valid, c.Position, profile.PointNames);
         Index = 0; RoundsCompleted = RoutesSubmitted = 0; _moving = _approachingTarget = false; _target = 0; _combatOn = false;
         _waitUntil = now; _targetSince = now;
         if(sharedProgress==null)Progress.Reset(profile);
@@ -251,7 +251,7 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
         // vnavmesh can finish a flight just above its queried mesh floor. At the
         // same horizontal point, a short native dismount can safely land there.
         // Keep active flights and higher/sideways cancellations under the strict rule.
-        return !host.NavigationBusy && delta.X*delta.X+delta.Z*delta.Z<=0.25f && delta.Y is >=-0.5f and <=1.5f;
+        return !host.NavigationBusy && delta.X*delta.X+delta.Z*delta.Z<=1.0f && delta.Y is >=-0.8f and <=2.0f;
     }
     private bool ReadyToAttack(FarmContext context, FarmMob mob, long now, AttackReach? reach = null)
     {
@@ -376,10 +376,9 @@ public sealed class FarmSession(IFarmHost host, FarmProgress? sharedProgress = n
     }
 
     public static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
-    public static List<Vector3> Order(IEnumerable<Vector3> points, Vector3 from)
-    {
-        var left = points.ToList(); List<Vector3> result = [];
-        while (left.Count > 0) { var next = left.OrderBy(p => Vector3.DistanceSquared(from, p)).First(); result.Add(next); left.Remove(next); from = next; }
-        return result;
-    }
+    public static List<Vector3> Order(IEnumerable<Vector3> points, Vector3 from) =>
+        Order(points, from, null);
+
+    public static List<Vector3> Order(IEnumerable<Vector3> points, Vector3 from, IReadOnlyDictionary<Vector3, uint>? pointTypes) =>
+        FarmRoutePlanner.PlanCycle(points is IReadOnlyList<Vector3> list ? list : points.ToList(), from, pointTypes);
 }
